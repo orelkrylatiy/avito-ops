@@ -1,5 +1,17 @@
 # AI-инструменты для бизнеса на Авито
 
+## Новый режим: Harness + существующий Chrome
+
+Для создания, подготовки и редактирования объявлений агентом без запуска старого сервера: [Harness quickstart](harness/README.md), [Agent Skill](skills/avito-card-creation/SKILL.md), [аудит безопасности](docs/reports/2026-11-27-harness-security-audit.md). Node.js 20+, локальный CDP, нулевой бюджет, отдельный манифест и журнал каждой операции. Браузерные действия выполняет выбранный Playwright-инструмент агента. Не запускайте legacy backend и новый режим одновременно. Старый backend содержит подтверждённые уязвимые зависимости: не используйте его с недоверенными фото/запросами до обновления и проверки.
+
+```bash
+node --test harness/policy.test.mjs
+node harness/avito.mjs inspect http://127.0.0.1:9224
+```
+
+Порт — пример, используйте свой явный loopback endpoint. Для Harness укажите агенту прочитать AGENTS.md и SKILL.md. Реальные публикации не проверены в этом аудите. Ниже сохранена документация исторического приложения.
+
+
 **Экономия около 120 000 ₽ в год** на ручной выкладке, разборе рынка и
 переписке с продавцами. Полный цикл работы продавца на Авито — от «что и где
 продавать» до публикации десятков объявлений — в одном локальном сервис
@@ -118,8 +130,8 @@ Windows, PowerShell. Нужен Python 3.11+ и Node.js.
 **1. Скачать проект**
 
 ```powershell
-git clone https://github.com/nikolay5nikolaevich/avito-search.git
-cd avito-search
+git clone https://github.com/orelkrylatiy/avito-ops.git
+cd avito-ops
 ```
 
 **2. Поставить зависимости Python**

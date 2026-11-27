@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "account": "example-work",
+  "listingKey": "example-service-001",
+  "operation": "create",
+  "intent": "prepare",
+  "city": "Москва",
+  "address": "ЗАМЕНИТЬ: согласованный адрес",
+  "category": [
+    "Предложение услуг",
+    "Обучение, курсы",
+    "Иностранные языки"
+  ],
+  "facts": [
+    "ЗАМЕНИТЬ: подтверждённые факты"
+  ],
+  "fields": {
+    "title": "Пример — заменить",
+    "description": "Пример — заменить",
+    "priceRub": 700,
+    "startingPrice": true,
+    "contact": "messages",
+    "attributes": [
+      {
+        "label": "Формат",
+        "value": [
+          "Дистанционно"
+        ]
+      }
+    ]
+  },
+  "maxSpendRub": 0
+}

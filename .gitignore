@@ -89,3 +89,6 @@ library/
 *.sqlite3-journal
 screenshots/
 *.trace.zip
+
+# Private Harness manifests, evidence and durable operation state
+.avito-local/
