@@ -6,6 +6,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {check,validate,canonical,endpoint,classify,armPolicy,evidencePolicy} from './policy.mjs';
+import {renderFormCode} from './form-steps.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../.avito-local');
 const lease=path.join(root,'active.json'),mutex=path.join(root,'mutex');
 const hash=v=>crypto.createHash('sha256').update(v).digest('hex');
@@ -71,6 +72,14 @@ function finish(x){return locked(()=>{
  const s=current(x);check(s.phase==='prepared'&&x.m.intent==='prepare','Only prepare-only operation can close here');
  const next={...s,phase:'prepared_only',updatedAt:now()};write(x.file,next);fs.unlinkSync(lease);return next;
 });}
+function render(x,mode,id){return locked(()=>{
+ const s=current(x);
+ check(mode==='fill'?s.phase==='prepared':s.phase==='submission_unknown','Wrong ledger phase for form code');
+ const code=renderFormCode(x.m,x.images,mode,id);
+ const file=path.join(root,x.key+'-'+mode+'-'+crypto.randomUUID()+'.js');
+ fs.writeFileSync(file,code,{flag:'wx',mode:0o600});
+ return {file,mode,warning:'Private single-use script; verify selected tab and account; delete locally after use'};
+});}
 function getLocal(origin,route){return new Promise((resolve,reject)=>{
  const req=http.get(origin+route,{headers:{Accept:'application/json'},timeout:3000},res=>{
   if(res.statusCode!==200){res.resume();reject(new Error('CDP HTTP status not 200'));return;}
@@ -90,7 +99,7 @@ try{
  const [cmd,arg,extra]=process.argv.slice(2);let out;
  if(cmd==='inspect')out=await inspect(arg);
  else{
-  check(['plan','status','begin','arm','record','finish-prepare'].includes(cmd),'Commands: inspect URL | plan/status/begin MANIFEST | arm MANIFEST PAGE_URL | record MANIFEST EVIDENCE | finish-prepare MANIFEST');
+  check(['plan','status','begin','arm','record','finish-prepare','render-fill','render-verify'].includes(cmd),'Commands: inspect URL | plan/status/begin MANIFEST | arm MANIFEST PAGE_URL | record MANIFEST EVIDENCE | finish-prepare MANIFEST | render-fill MANIFEST | render-verify MANIFEST [RESULT_ID]');
   const x=load(arg);
   if(cmd==='plan')out={operation:x.m.operation,intent:x.m.intent,listingKey:x.m.listingKey,photos:x.images.length,maxSpendRub:0,fingerprint:x.fingerprint};
   if(cmd==='status'){privateDir();out={phase:fs.existsSync(x.file)?read(x.file).phase:'new',leasePresent:fs.existsSync(lease)};}
@@ -98,6 +107,8 @@ try{
   if(cmd==='arm')out=arm(x,extra);
   if(cmd==='record')out=record(x,read(extra));
   if(cmd==='finish-prepare')out=finish(x);
+  if(cmd==='render-fill')out=render(x,'fill');
+  if(cmd==='render-verify')out=render(x,'verify',extra);
  }
  console.log(JSON.stringify(out,null,2));
 }catch(e){console.error(e instanceof Error&&!e.code&&!(e instanceof SyntaxError)&&!(e instanceof TypeError)?e.message:'Operation failed; inspect local input without exporting secrets');process.exitCode=1;}

@@ -9,7 +9,7 @@ CLI/CDP. Legacy FastAPI не нужен. Node.js 20+ (поддерживаема
 
     git pull --ff-only
     node --version
-    node --test harness/policy.test.mjs
+    node --test harness/*.test.mjs
     node harness/avito.mjs inspect http://127.0.0.1:9224
 
 Порт 9224 — пример для уже запущенного Work Chrome; убедись, что слушает
@@ -19,6 +19,53 @@ CLI/CDP. Legacy FastAPI не нужен. Node.js 20+ (поддерживаема
 В Harness открой корень и дай агенту прочитать AGENTS.md и
 skills/avito-card-creation/SKILL.md. Для harness без auto-discovery явно
 укажи путь; универсального формата установки всех Harness нет.
+
+## Playwright CLI: готовые операции формы
+
+Проверь установленный CLI через playwright-cli --help. Если его нет,
+используй установленную локальную версию (npx --no-install playwright cli --help)
+или явно установи официальный @playwright/cli после проверки версии.
+Если нет существующей CLI-сессии для этого Chrome:
+
+    playwright-cli attach --cdp=http://127.0.0.1:9224 -s=avito-ops
+    playwright-cli -s=avito-ops tab-list
+    playwright-cli -s=avito-ops snapshot
+
+Выбери фактическую вкладку Авито по URL/ID, если нужно tab-select по help.
+Не используй default, если есть несколько сессий. Не переключай профиль.
+После begin и выбора категории в форме helper может сгенерировать
+готовый run-code скрипт для title, rich text description, price и загрузки
+новых фото (только create без существующих фото):
+
+    node harness/avito.mjs render-fill /path/to/manifest.json
+    playwright-cli -s=avito-ops run-code --filename=/absolute/path/from/output.js
+
+Используй именно file из JSON-вывода. Скрипт проверяет origin и ID, разрешает
+только известные поля, требует уникальный видимый локатор, читает значения
+обратно, проверяет число загруженных фото. Он не кликает кнопки отправки,
+не платит, не меняет категорию или параметры, не ведёт переписки.
+Остальные поля агент обрабатывает через skill и живые снимки. Скрипт
+всегда сверять с текущей формой; при ошибке не повторять без диагностики.
+Для edit замена фото намеренно выполняется вручную после отдельной проверки.
+
+После arm, завершения разрешённого действия и нахождения ID в кабинете
+можно повторно открыть /items/edit/<id> и проверить основные поля:
+
+    node harness/avito.mjs render-verify /path/to/manifest.json 123456789
+    playwright-cli -s=avito-ops run-code --filename=/absolute/path/from/output.js
+
+Для edit ID берётся из манифеста. Вывод скрипта подтверждает лишь проверенные
+поля и количество фото, НЕ статус, аккаунт, адрес, выбранные услуги и
+неизменённые поля: эти проверки обязательны отдельно перед record.
+Не использовать старый сгенерированный скрипт повторно или после arm;
+после выполнения удалить только этот собственный временный файл.
+В скриптах/CLI snapshots могут быть личные данные, хранить локально,
+не отправлять в GitHub. Helper не ограничивает произвольные действия CLI;
+не считать его технической границей безопасности.
+При завершении playwright-cli -s=avito-ops detach оставляет Chrome открытым.
+
+Официальные команды: https://playwright.dev/agent-cli/commands/attach
+и https://playwright.dev/agent-cli/commands/console-eval
 
 ## Манифест и цикл
 

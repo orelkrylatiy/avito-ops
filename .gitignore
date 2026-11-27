@@ -92,3 +92,7 @@ screenshots/
 
 # Private Harness manifests, evidence and durable operation state
 .avito-local/
+
+# Playwright CLI local snapshots may contain account data
+.playwright-cli/
+.playwright/

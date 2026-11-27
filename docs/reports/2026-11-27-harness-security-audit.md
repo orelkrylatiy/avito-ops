@@ -35,7 +35,7 @@ Advisories:
 Контейнер не имеет DNS-доступа к GitHub, репозиторий доступен через GitHub
 connector; нельзя честно заявить pip/npm audit, проверку бинарных артефактов,
 запуск legacy suite или E2E на пользовательском Chrome.
-Новый pure policy suite: node --test harness/policy.test.mjs.
+Новые offline suites: node --test harness/*.test.mjs (policy, mock form, локальный ledger). 12 базовых pure policy assertions выполнены в JS isolate до первого коммита, не Node suite. Файлы формы и ledger требуют реального Node-прогона. Generated run-code scripts содержат утверждённые значения и абсолютные фото-пути, хранятся в .avito-local, CLI snapshots также исключены из git. Не считать helper sandbox: агент может его обойти.
 Перед включением legacy: отдельное окружение, pip-audit -r requirements.txt,
 npm ci --ignore-scripts и npm audit в frontend, gitleaks git, затем
 изолированные тесты (не запускать live publish/outreach smoke автоматически).

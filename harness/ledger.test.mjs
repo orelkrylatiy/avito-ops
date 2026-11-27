@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+const here=path.dirname(fileURLToPath(import.meta.url));
+test('offline ledger: one active op, arm before submit, no retry, record',t=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'avito-ledger-test-'));t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+ const h=path.join(tmp,'harness');fs.mkdirSync(h);
+ for(const name of ['avito.mjs','policy.mjs','form-steps.mjs'])fs.copyFileSync(path.join(here,name),path.join(h,name));
+ const manifest=path.join(tmp,'m.json'),other=path.join(tmp,'other.json'),evidence=path.join(tmp,'e.json');
+ const m={version:1,account:'work',listingKey:'one',operation:'create',intent:'apply',city:'Москва',address:'Адрес',category:['Услуги'],facts:['Факт'],fields:{title:'Тест',description:'Текст',priceRub:700},maxSpendRub:0};
+ fs.writeFileSync(manifest,JSON.stringify(m));fs.writeFileSync(other,JSON.stringify({...m,listingKey:'two'}));
+ const run=(...args)=>spawnSync(process.execPath,[path.join(h,'avito.mjs'),...args],{encoding:'utf8'});
+ const ok=(...args)=>{const r=run(...args);assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);};
+ const fail=(...args)=>assert.notEqual(run(...args).status,0);
+ ok('plan',manifest);assert.equal(ok('begin',manifest).phase,'prepared');fail('begin',other);
+ const generated=ok('render-fill',manifest);assert.ok(fs.existsSync(generated.file));
+ assert.equal(ok('arm',manifest,'https://www.avito.ru/additem').phase,'submission_unknown');fail('arm',manifest,'https://www.avito.ru/additem');fail('render-fill',manifest);
+ fs.writeFileSync(evidence,JSON.stringify({itemId:'123',status:'moderation',cabinetUrl:'https://www.avito.ru/cpxpromo/123',fieldsVerified:true,photosVerified:true,accountVerified:true}));fail('record',manifest,evidence);
+ fs.writeFileSync(evidence,JSON.stringify({itemId:'123',status:'moderation',cabinetUrl:'https://www.avito.ru/profile/pro/items',fieldsVerified:true,photosVerified:true,accountVerified:true}));
+ assert.equal(ok('record',manifest,evidence).phase,'verified');fail('begin',manifest);assert.equal(ok('begin',other).phase,'prepared');
+});
