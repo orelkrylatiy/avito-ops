@@ -35,7 +35,7 @@ Advisories:
 Контейнер не имеет DNS-доступа к GitHub, репозиторий доступен через GitHub
 connector; нельзя честно заявить pip/npm audit, проверку бинарных артефактов,
 запуск legacy suite или E2E на пользовательском Chrome.
-Новые offline suites: node --test harness/*.test.mjs (policy, mock form, локальный ledger). 12 базовых pure policy assertions выполнены в JS isolate до первого коммита, не Node suite. Файлы формы и ledger требуют реального Node-прогона. Generated run-code scripts содержат утверждённые значения и абсолютные фото-пути, хранятся в .avito-local, CLI snapshots также исключены из git. Не считать helper sandbox: агент может его обойти.
+Новые offline suites: node --test harness/*.test.mjs (policy, mock form, локальный ledger). 12 базовых pure policy assertions выполнены в JS isolate до первого коммита, не Node suite. Фактический CI-прогон [46031162290](https://github.com/orelkrylatiy/avito-ops/actions/runs/46031162290) на коммите 50e4adf611839b9b911413ccd846ee64fbbe4f4c, Node.js 22.23.5: 14 тестов прошли, 0 упали, 0 пропущены. Это offline-проверки, а не live E2E. Generated run-code scripts содержат утверждённые значения и абсолютные фото-пути, хранятся в .avito-local, CLI snapshots также исключены из git. Не считать helper sandbox: агент может его обойти.
 Перед включением legacy: отдельное окружение, pip-audit -r requirements.txt,
 npm ci --ignore-scripts и npm audit в frontend, gitleaks git, затем
 изолированные тесты (не запускать live publish/outreach smoke автоматически).
