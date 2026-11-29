@@ -21,29 +21,25 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 
 **Not working yet:** live per-message ingestion/deduplication, verified full conversation history, WebSocket wake-up consumer, Telegram integration, live AI reply generation and automatic replies. A separate manual one-shot test sender is available only for an explicitly allowlisted test conversation; it is not connected to lead processing or Humanizer. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
-The regular `list-watch` command (including `./scripts/run-worker.sh`) now starts
-passive WebSocket metadata logging in the background. It records consecutive
-five-minute observation windows alongside list scans. Use `--no-socket-diagnostics`
-to disable it. A one-off bounded diagnostic run is also available:
+The regular `list-watch` command (including `./scripts/run-worker.sh`) starts
+passive WebSocket metadata logging by default. Disable it with
+`--no-socket-diagnostics`; the standalone `socket-diagnostics` command is opt-in.
+Logs are bounded and private: direction, payload size, JSON top-level field names,
+validated static-looking `method`/`event` labels, and sanitized host/path labels.
+They never include frame values, request IDs, `params`, `result`, URL query strings,
+tokens or message text. Observation runs in five-minute windows and reattaches
+between them, retrying after 30 seconds on errors. At most 10 files of 256 KiB are
+kept; files older than the selected retention (24 hours by default) are deleted
+when diagnostics next run. Existing sockets may have an unknown endpoint because
+they predate attachment. **This is diagnostics only:** it does not identify
+new-message events, wake the reader, trigger DOM checks, or send messages.
+
+To run one bounded diagnostic manually:
 
 ```bash
 set -a; source .env.local; set +a
 avito-worker --db .avito-local/recon-2026-11-29.sqlite3 socket-diagnostics --duration 30
 ```
-
-The background mode is enabled by default for `list-watch` (including
-`./scripts/run-worker.sh`) and can be disabled with `--no-socket-diagnostics`.
-The standalone `socket-diagnostics` command is opt-in. Both modes record only
-bounded metadata in the private `.avito-local/socket-diagnostics/` directory:
-frame direction, size, JSON top-level field names, validated static-looking
-`method`/`event` labels, and sanitized host/path labels. They never record frame
-payload values, request IDs, `params`, `result`, URLs/query strings, tokens or
-message text. The observer uses five-minute windows, reattaches between windows,
-and retries after 30 seconds on errors. It keeps at most 10 files of 256 KiB;
-files older than the selected retention (24 hours by default) are deleted when
-diagnostics next run. Existing sockets may be reported with an unknown endpoint
-because they predate attachment. **This is diagnostics only:** it does not
-identify new-message events, wake the reader, trigger DOM checks, or send messages.
 
 ## Quickstart: offline
 
