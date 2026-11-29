@@ -19,7 +19,7 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
   an unread channel is reported as a candidate, never assigned a fabricated message ID.
 - Existing listing Harness and its offline tests.
 
-**Not working yet:** per-message ingestion/deduplication, full conversation coverage, WebSocket wake-up consumer, Telegram integration, AI composer, sending messages. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
+**Not working yet:** live per-message ingestion/deduplication, verified full conversation history, WebSocket wake-up consumer, Telegram integration, live AI reply generation and automatic replies. A separate manual one-shot test sender is available only for an explicitly allowlisted test conversation; it is not connected to lead processing or Humanizer. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
 The regular `list-watch` command (including `./scripts/run-worker.sh`) now starts
 passive WebSocket metadata logging in the background. It records consecutive
@@ -36,7 +36,7 @@ Both modes record only bounded metadata in the private
 message text. It keeps at most 10 files of 256 KiB; files older than the selected
 retention (24 hours by default) are deleted when diagnostics next run. Existing
 sockets may be reported with an unknown endpoint because they predate attachment.
-Diagnostics are off by default and do not cause DOM checks or sending.
+The background diagnostics are enabled by default for `list-watch`; use `--no-socket-diagnostics` to disable them. They do not cause DOM checks or sending.
 
 ## Quickstart: offline
 
@@ -109,6 +109,45 @@ the same browser profile or database. The adaptive mode schedules scan starts
 activity signal. This is polling cadence only, not a follow-up timer: signals
 may be platform events, the live last-outbound time is unverified, and the burst
 window is reset on process restart. Slow scans can take longer than one minute.
+
+## Manual one-shot test send (test conversation only)
+
+The Worker includes a deliberately separate UI test sender. It does **not** reply to
+new leads, use Humanizer, run in the background, or send follow-ups. It sends only
+one message typed by the owner, after an exact target/account check and a terminal
+confirmation. Configure `AVITO_TEST_CHAT_ID` in the private `.env.local` with the
+channel ID of an owner-controlled test conversation. Do not point this setting at
+a real customer chat.
+
+Opening a conversation can mark it read. First inspect the UI without sending:
+
+```bash
+set -a; source .env.local; set +a
+avito-worker inspect-send-ui --chat-id "$AVITO_TEST_CHAT_ID"
+```
+
+The inspection prints only candidate composer/button labels and metadata. If there
+is not exactly one recognizable composer and send button, sending stops; share the
+redacted inspection output rather than guessing selectors.
+
+To send one manually entered test message:
+
+```bash
+avito-worker send-test --chat-id "$AVITO_TEST_CHAT_ID"
+```
+
+The terminal asks for the exact text and then requires typing
+`SEND <full-channel-id>`. Before the single UI click, the Worker persists an
+attempt record containing the target ID and body digest (not the body). It confirms
+success only when the exact text appears as a new message node and the composer is
+cleared. If the result is ambiguous or the process stops after the click, the
+attempt becomes `unknown`; **never retry it automatically**. Check the visible
+conversation manually before starting a new test.
+
+This proves only that a manually approved UI test message can be sent in the
+selected test conversation. It does not unblock live reading, automatic replies,
+or follow-up sending. The live reader still fails closed until message identity,
+author, ordering, history coverage and listing routing are verified.
 
 ## Listing creation/editing
 
