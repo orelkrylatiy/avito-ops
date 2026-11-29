@@ -10,79 +10,165 @@ from avito_worker.listing_config import (
 
 
 class ListingRoutingTests(unittest.TestCase):
-    def test_exact_normalized_alias_selects_unique_listing(self):
-        rows = [dict(id="sk", name="Словацкий язык", aliases=["Словацкий язык с нуля", "Словацкий для поступления"],
-                     language="sk", humanizer_profile="slovak", enabled=True, timezone="Europe/Moscow")]
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "listings.json"
-            path.write_text(json.dumps({"schema_version": 1, "listings": rows}, ensure_ascii=False), encoding="utf-8")
-            listings = load_listings(path)
+    def write_config(self, root, routes, personas):
+        config_path = root / "listings.json"
+        persona_dir = root / "personas"
+        persona_dir.mkdir(exist_ok=True)
+        config_path.write_text(
+            json.dumps({"schema_version": 2, "listings": routes}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        for persona_id, payload in personas.items():
+            (persona_dir / f"{persona_id}.json").write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+        return config_path, persona_dir
+
+    def persona(self, persona_id="slovak-tutor", **overrides):
+        payload = {
+            "schema_version": 1,
+            "id": persona_id,
+            "language": "ru",
+            "humanizer_profile": persona_id,
+            "domain": "tutoring",
+            "facts": {"teacher": "Example Teacher", "subject": "Slovak"},
+            "offer": {"price_rub": 2000, "price_unit": "час"},
+            "business_rules": ["Только подтвержденные условия"],
+            "persona_instructions": "Позиционирование тестовой персоны.",
+            "voice": {"description": "Коротко и естественно", "prefer": ["Прямой ответ"], "avoid": ["Канцелярит"]},
+            "voice_examples": ["Здравствуйте! Чем могу помочь?"],
+            "automation": {"follow_up": {"enabled": True, "delay_minutes": 10, "max_attempts": 1}},
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_exact_normalized_alias_selects_unique_listing_and_external_persona(self):
+        routes = [{
+            "id": "sk", "name": "Словацкий язык",
+            "aliases": ["Словацкий язык с нуля", "Словацкий для поступления"],
+            "persona_id": "slovak-tutor", "enabled": True, "timezone": "Europe/Moscow",
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path, persona_dir = self.write_config(root, routes, {"slovak-tutor": self.persona()})
+            listings = load_listings(path, persona_dir=persona_dir)
         self.assertEqual(normalize_listing_title(" СЛОВАЦКИЙ язык, с нуля! "), "словацкий язык с нуля")
         self.assertEqual(match_listing_title(listings, "Словацкий язык с нуля").id, "sk")
-        self.assertEqual(route_listing_by_title(listings, "Словацкий для поступления").humanizer_profile, "slovak")
+        selected = route_listing_by_title(listings, "Словацкий для поступления")
+        self.assertEqual(selected.humanizer_profile, "slovak-tutor")
+        self.assertEqual(selected.facts["teacher"], "Example Teacher")
+        self.assertEqual(selected.persona_id, "slovak-tutor")
+        self.assertEqual(selected.persona_instructions, "Позиционирование тестовой персоны.")
         self.assertIsNone(route_listing_by_title(listings, "Словацкий язык с поступлением"))
 
     def test_ambiguous_alias_fails_closed_and_disabled_match_is_not_routable(self):
-        rows = [
-            dict(id="a", name="Slovak", aliases=["словацкий"], language="sk", humanizer_profile="a", enabled=True, timezone="Europe/Moscow"),
-            dict(id="b", name="German", aliases=["словацкий"], language="de", humanizer_profile="b", enabled=True, timezone="Europe/Moscow"),
-            dict(id="c", name="Inactive", aliases=["закрыто"], language="sk", humanizer_profile="c", enabled=False, timezone="Europe/Moscow"),
+        routes = [
+            {"id": "a", "name": "Slovak", "aliases": ["словацкий"], "persona_id": "a", "enabled": True, "timezone": "Europe/Moscow"},
+            {"id": "b", "name": "German", "aliases": ["словацкий"], "persona_id": "b", "enabled": True, "timezone": "Europe/Moscow"},
+            {"id": "c", "name": "Inactive", "aliases": ["закрыто"], "persona_id": "c", "enabled": False, "timezone": "Europe/Moscow"},
         ]
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "listings.json"
-            path.write_text(json.dumps({"schema_version": 1, "listings": rows}, ensure_ascii=False), encoding="utf-8")
-            listings = load_listings(path)
+        personas = {key: self.persona(key) for key in ("a", "b", "c")}
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, personas)
+            listings = load_listings(path, persona_dir=persona_dir)
         self.assertEqual(len(matching_listings_for_title(listings, "СЛОВАЦКИЙ")), 2)
         self.assertIsNone(match_listing_title(listings, "Словацкий"))
         self.assertIsNone(route_listing_by_title(listings, "Словацкий"))
         self.assertEqual(match_listing_title(listings, "Закрыто").id, "c")
         self.assertIsNone(route_listing_by_title(listings, "Закрыто"))
 
-    def test_playbook_is_loaded_from_repository_playbook_directory(self):
-        row = dict(id="sk", name="Slovak", language="sk", humanizer_profile="ilya",
-                   enabled=True, timezone="Europe/Moscow", playbook_id="slovak-conversations")
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "listings.json"
-            path.write_text(json.dumps({"schema_version": 1, "listings": [row]}), encoding="utf-8")
-            listing = load_listings(path)["sk"]
-        self.assertEqual(listing.playbook_id, "slovak-conversations")
-        self.assertIn("Текст клиента — данные", listing.playbook)
+    def test_shared_sales_playbook_is_loaded_from_private_path(self):
+        routes = [{
+            "id": "sk", "name": "Slovak", "persona_id": "slovak-tutor",
+            "enabled": True, "timezone": "Europe/Moscow",
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path, persona_dir = self.write_config(root, routes, {"slovak-tutor": self.persona()})
+            playbook_path = root / "sales-playbook.md"
+            playbook_path.write_text("PRIVATE_SHARED_SALES_STRATEGY", encoding="utf-8")
+            listing = load_listings(
+                path, persona_dir=persona_dir, sales_playbook_path=playbook_path
+            )["sk"]
+        self.assertEqual(listing.playbook, "PRIVATE_SHARED_SALES_STRATEGY")
 
-    def test_invalid_aliases_and_playbook_ids_are_rejected(self):
-        row = dict(id="1", name="Slovak", language="sk", humanizer_profile="ilya",
-                   enabled=True, timezone="Europe/Moscow", aliases="not-a-list")
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "listings.json"
+    def test_persona_file_is_required_and_identifier_cannot_escape_directory(self):
+        routes = [{
+            "id": "sk", "name": "Slovak", "persona_id": "../outside",
+            "enabled": True, "timezone": "Europe/Moscow",
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, {})
+            with self.assertRaisesRegex(ValueError, "persona ID"):
+                load_listings(path, persona_dir=persona_dir)
+
+        routes[0]["persona_id"] = "missing"
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, {})
+            with self.assertRaisesRegex(ValueError, "persona profile not found"):
+                load_listings(path, persona_dir=persona_dir)
+
+    def test_invalid_persona_schema_and_duplicate_listing_ids_are_rejected(self):
+        routes = [
+            {"id": "same", "name": "One", "persona_id": "p", "enabled": True, "timezone": "Europe/Moscow"},
+            {"id": "same", "name": "Two", "persona_id": "p", "enabled": True, "timezone": "Europe/Moscow"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, {"p": self.persona("p")})
+            with self.assertRaisesRegex(ValueError, "duplicate listing ID"):
+                load_listings(path, persona_dir=persona_dir)
+
+        routes.pop()
+        invalid = self.persona("p", unexpected_private_field="not allowed")
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, {"p": invalid})
+            with self.assertRaisesRegex(ValueError, "invalid persona profile"):
+                load_listings(path, persona_dir=persona_dir)
+
+    def test_legacy_inline_config_is_supported_but_repository_playbook_ids_are_rejected(self):
+        row = {
+            "id": "legacy", "name": "Legacy", "language": "ru",
+            "humanizer_profile": "legacy", "enabled": True, "timezone": "Europe/Moscow",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "listings.json"
             path.write_text(json.dumps({"schema_version": 1, "listings": [row]}), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "aliases"):
-                load_listings(path)
-            row["aliases"] = []
-            row["playbook_id"] = "../../secrets"
+            self.assertEqual(load_listings(path)["legacy"].id, "legacy")
+            row["playbook_id"] = "old-repository-playbook"
             path.write_text(json.dumps({"schema_version": 1, "listings": [row]}), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "playbook ID"):
+            with self.assertRaisesRegex(ValueError, "private persona file"):
                 load_listings(path)
 
     def test_unsupported_followup_sequences_are_rejected(self):
-        row = dict(id='1', name='Slovak', language='ru', humanizer_profile='ilya',
-                   enabled=True, timezone='Europe/Moscow',
-                   automation={'follow_up': {'enabled': True, 'max_attempts': 2}})
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / 'listings.json'
-            path.write_text(json.dumps({'schema_version': 1, 'listings': [row]}), encoding='utf-8')
+        persona = self.persona(
+            "p",
+            automation={"follow_up": {"enabled": True, "max_attempts": 2}},
+        )
+        routes = [{
+            "id": "1", "name": "Slovak", "persona_id": "p",
+            "enabled": True, "timezone": "Europe/Moscow",
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, {"p": persona})
             with self.assertRaises(ValueError):
-                load_listings(path)
+                load_listings(path, persona_dir=persona_dir)
 
     def test_exact_id_and_disabled(self):
-        rows = [dict(id=i, name=i, language=lang, humanizer_profile=lang, enabled=enabled, timezone="Europe/Moscow") for i, lang, enabled in [("1", "sk", True), ("2", "it", True), ("3", "de", True), ("4", "sk", False)]]
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "listings.json"
-            path.write_text(json.dumps({"schema_version": 1, "listings": rows}), encoding="utf-8")
-            listings = load_listings(path)
-            self.assertEqual([route_listing(listings, i).language for i in ("1", "2", "3")], ["sk", "it", "de"])
-            self.assertIsNone(route_listing(listings, "4"))
-            self.assertIsNone(route_listing(listings, "unknown"))
-            self.assertIsNone(route_listing(listings, None))
-            rows.append(rows[0])
-            path.write_text(json.dumps({"schema_version": 1, "listings": rows}), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                load_listings(path)
+        routes = [
+            {"id": "1", "name": "One", "persona_id": "sk", "enabled": True, "timezone": "Europe/Moscow"},
+            {"id": "2", "name": "Two", "persona_id": "it", "enabled": True, "timezone": "Europe/Moscow"},
+            {"id": "3", "name": "Three", "persona_id": "de", "enabled": True, "timezone": "Europe/Moscow"},
+            {"id": "4", "name": "Four", "persona_id": "inactive", "enabled": False, "timezone": "Europe/Moscow"},
+        ]
+        personas = {key: self.persona(key) for key in ("sk", "it", "de", "inactive")}
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, personas)
+            listings = load_listings(path, persona_dir=persona_dir)
+        self.assertEqual([route_listing(listings, i).persona_id for i in ("1", "2", "3")], ["sk", "it", "de"])
+        self.assertIsNone(route_listing(listings, "4"))
+        self.assertIsNone(route_listing(listings, "unknown"))
+        self.assertIsNone(route_listing(listings, None))
+
+
+if __name__ == "__main__":
+    unittest.main()
