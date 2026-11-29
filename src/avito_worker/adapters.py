@@ -121,6 +121,16 @@ def normalize_live_snapshot(snapshot: dict[str, Any]) -> list[Chat]:
         for raw_message in messages:
             if not isinstance(raw_message, dict):
                 raise ReconRequired("A message has an unsupported structure.")
+            kind = raw_message.get("kind", "conversation")
+            if kind == "platform_system":
+                # Only an explicit reader classification backed by the observed
+                # platform marker may be discarded. Missing/unknown evidence
+                # must not silently turn a customer message into a system event.
+                if raw_message.get("source_marker") != "platformMessage/text":
+                    raise ReconRequired("A platform event has unverified origin.")
+                continue
+            if kind != "conversation" or raw_message.get("source_marker") == "platformMessage/text":
+                raise ReconRequired("A message has an ambiguous event type.")
             if not all(
                 isinstance(raw_message.get(k), str) and raw_message[k]
                 for k in ("message_id", "direction", "text", "at")

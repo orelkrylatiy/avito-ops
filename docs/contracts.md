@@ -8,6 +8,12 @@ An adapter implements async `read_chats() -> list[Chat]`.
 
 `Message`: stable `message_id`, verified `direction` (`in`/`out`), text and optional timestamp `at`.
 
+For a complete verified snapshot, the normalizer discards an event explicitly
+classified as `platform_system` only when its observed source marker is
+`platformMessage/text`. Unknown or contradictory event classifications fail closed.
+This is an offline normalization contract, not a claim that the live browser
+reader can currently classify every Avito system event or collect complete history.
+
 This model is an initial contract; future parsing may introduce an explicit source timestamp, attachments, pagination cursor and account ID **with backward-compatible migration**.
 
 ## Mandatory evidence before returning an empty list

@@ -306,6 +306,23 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaisesRegex(ReconRequired, "timestamp"):
             normalize_live_snapshot(snapshot)
 
+    def test_verified_platform_events_are_not_ingested_as_customer_messages(self):
+        ready = {
+            "origin": "https://www.avito.ru", "path": "/profile/messenger",
+            "account_verified": True, "inbox_loaded": True, "loading": False,
+            "filter_known": True, "filtered": False, "complete": True,
+        }
+        message = {"message_id": "m-1", "direction": "in", "text": "hello",
+                   "at": "2026-01-01T10:00:00Z"}
+        system = {"kind": "platform_system", "source_marker": "platformMessage/text",
+                  "text": "synthetic platform reminder"}
+        result = normalize_live_snapshot(ready | {"chats": [{"chat_id": "c-1", "messages": [system, message]}]})
+        self.assertEqual([m.text for m in result[0].messages], ["hello"])
+        with self.assertRaises(ReconRequired):
+            normalize_live_snapshot(ready | {"chats": [{"chat_id": "c-1", "messages": [system | {"source_marker": "unknown"}]}]})
+        with self.assertRaises(ReconRequired):
+            normalize_live_snapshot(ready | {"chats": [{"chat_id": "c-1", "messages": [message | {"source_marker": "platformMessage/text"}]}]})
+
     def test_live_snapshot_keeps_identical_messages_distinct_by_stable_ids(self):
         snapshot = {
             "origin": "https://www.avito.ru",
