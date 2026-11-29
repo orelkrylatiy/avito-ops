@@ -218,6 +218,33 @@ class SendExecutionTests(unittest.IsolatedAsyncioTestCase):
             result = await send_one_test_message(**kwargs)
         return result, store, page, entered
 
+    async def test_refuses_to_overwrite_existing_composer_draft(self):
+        store = FakeStore()
+        page = FakePage(store)
+        page.composer_value = "An unsent draft"
+
+        @asynccontextmanager
+        async def fake_target(*args, **kwargs):
+            yield page, normalize_send_ui_snapshot(ready_snapshot(), "test-chat")
+
+        with patch("avito_worker.sender._target_chat_page", fake_target):
+            with self.assertRaisesRegex(OperationBlocked, "already contains an unsent draft"):
+                await send_one_test_message(
+                    store=store,
+                    cdp_url="http://127.0.0.1:9222",
+                    chat_id="test-chat",
+                    allowlisted_chat_id="test-chat",
+                    expected_account_name="Synthetic Seller",
+                    user_data_dir="/tmp/fake-profile",
+                    profile_directory="Default",
+                    body="A unique test message",
+                    confirmation="SEND test-chat",
+                )
+
+        self.assertEqual(page.composer_value, "An unsent draft")
+        self.assertEqual(page.clicks, 0)
+        self.assertIsNone(store.status)
+
     async def test_persists_attempt_before_single_click_and_confirms_sent(self):
         result, store, page, _ = await self.run_with_fake_page()
         self.assertEqual(result["status"], "sent")
