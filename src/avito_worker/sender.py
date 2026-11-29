@@ -260,6 +260,16 @@ async def send_one_test_message(
             confirmation=confirmation,
         )
         body_normalized = " ".join(body.split())
+        try:
+            existing_value = await composer.evaluate(
+                r"el => ('value' in el ? el.value : (el.innerText || el.textContent || '')).replace(/\\s+/g, ' ').trim()"
+            )
+        except Exception:
+            raise ReconRequired("The current composer value could not be inspected safely.") from None
+        if existing_value:
+            raise OperationBlocked(
+                "The message composer already contains an unsent draft. Clear or review it manually before using send-test."
+            )
         before_count = await page.locator('[data-marker="messageText"]').evaluate_all(
             r"(nodes, text) => { const n = s => (s || '').replace(/\s+/g, ' ').trim(); return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
             body,
