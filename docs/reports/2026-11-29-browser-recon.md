@@ -204,3 +204,20 @@ avito-worker --db .avito-local/worker.sqlite3 once --cdp http://127.0.0.1:9224 -
 ```
 
 Without a matching profile name the expected result is `HumanRequired`; after a match, the current non-empty inbox remains blocked by `ReconRequired`. The database is not advanced on either error.
+
+## Reconnection and restart check
+
+A directly launched Chrome disappeared after the short-lived command exited in the
+current execution environment. Starting the same configured Chrome profile in a
+user systemd transient service kept it alive; CDP was reachable and the existing
+profile/account checks passed. This is an operational workaround, not a permanent
+fix to the launcher. The service was left running for the owner.
+
+A separate local list bootstrap observed 129 rows. A subsequent sweep observed 597
+rows, including 468 IDs absent from that bootstrap and seven unread-activity
+signals. These are newly observed rows, not proof of new conversations or new
+messages: the first snapshot was incomplete. No conversation was opened. A live
+message-ingestion attempt correctly stopped with `ReconRequired` because complete
+coverage was not established, and ingested no partial message snapshot. No send
+was attempted. Further evidence is still needed for stable message IDs, listing
+IDs, direction and complete history before automation can safely operate.
