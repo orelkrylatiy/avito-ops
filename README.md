@@ -31,12 +31,19 @@ set -a; source .env.local; set +a
 avito-worker --db .avito-local/recon-2026-11-29.sqlite3 socket-diagnostics --duration 30
 ```
 
-Both modes record only bounded metadata in the private
-`.avito-local/socket-diagnostics/` directory, never frame values, URLs, tokens or
-message text. It keeps at most 10 files of 256 KiB; files older than the selected
-retention (24 hours by default) are deleted when diagnostics next run. Existing
-sockets may be reported with an unknown endpoint because they predate attachment.
-The background diagnostics are enabled by default for `list-watch`; use `--no-socket-diagnostics` to disable them. They do not cause DOM checks or sending.
+The background mode is enabled by default for `list-watch` (including
+`./scripts/run-worker.sh`) and can be disabled with `--no-socket-diagnostics`.
+The standalone `socket-diagnostics` command is opt-in. Both modes record only
+bounded metadata in the private `.avito-local/socket-diagnostics/` directory:
+frame direction, size, JSON top-level field names, validated static-looking
+`method`/`event` labels, and sanitized host/path labels. They never record frame
+payload values, request IDs, `params`, `result`, URLs/query strings, tokens or
+message text. The observer uses five-minute windows, reattaches between windows,
+and retries after 30 seconds on errors. It keeps at most 10 files of 256 KiB;
+files older than the selected retention (24 hours by default) are deleted when
+diagnostics next run. Existing sockets may be reported with an unknown endpoint
+because they predate attachment. **This is diagnostics only:** it does not
+identify new-message events, wake the reader, trigger DOM checks, or send messages.
 
 ## Quickstart: offline
 
@@ -96,6 +103,8 @@ browser. The current live reader still refuses incomplete conversation data.
 | `list-bootstrap` | Seed IDs from currently visible rows; creates no message tasks |
 | `list-once` | Record visible rows and report previously unseen stable channel IDs |
 | `list-watch --adaptive` | Foreground list observer with an adaptive interval and passive socket metadata logging; no replies |
+| `inspect-send-ui --chat-id ID` | Inspect composer/button candidates in the configured test conversation; may mark it read, never sends |
+| `send-test --chat-id ID` | Send one manually typed message only to `AVITO_TEST_CHAT_ID`, after full-ID confirmation |
 
 The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
 
