@@ -124,3 +124,19 @@ user-data directory and profile directory to match the running Chrome process. T
 not navigate to or open a dialog. The systemd template reads these settings from
 `.env.local` and is intentionally not enabled. Bootstrap its channel ledger manually
 before scheduling; list coverage and unread semantics are still unverified.
+
+## Follow-up foundations (not yet connected to live processing)
+
+The local listing configuration loader accepts approved `facts`, `business_rules`,
+`voice_examples`, `domain`, and `automation.follow_up.enabled`/`delay_minutes`.
+`build_followup_request` passes these to Humanizer as a `FOLLOW_UP` request using
+the routed listing's profile and language. It requires a client message followed
+by an outbound message; it does not establish whether history is complete or
+whether the client opted out. The caller must verify those conditions.
+
+The store can persist a pending plan for a verified outbound ID and cancel it
+when a fresh incoming message is ingested. This is a building block, not a
+running follow-up engine: nothing schedules, generates or sends from these plans.
+Per-listing quiet-hours configuration and automatic eligibility assessment are not
+implemented. No live message IDs or complete histories have been established,
+so do not use list-only observations as evidence for scheduling or sending.

@@ -60,6 +60,15 @@ CREATE TABLE IF NOT EXISTS observed_channels (
     last_sender TEXT NOT NULL CHECK(last_sender IN ('seller','unknown')),
     incoming_unread INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS followup_plans (
+    chat_id TEXT NOT NULL,
+    outbound_message_id TEXT NOT NULL,
+    listing_id TEXT NOT NULL,
+    scheduled_at_utc TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','cancelled')),
+    PRIMARY KEY (chat_id, outbound_message_id),
+    FOREIGN KEY (chat_id, outbound_message_id) REFERENCES messages(chat_id, message_id)
+);
 CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
 """
 
@@ -138,6 +147,45 @@ class Store:
             self.close()
             raise
 
+    def plan_followup(self, *, chat_id: str, listing, outbound_message_id: str,
+                      history_complete: bool, latest_message_id: str,
+                      eligible: bool) -> bool:
+        """Persist a plan after the caller verifies history, opt-out and eligibility."""
+        from .followup import schedule_followup
+
+        if not listing.enabled or not listing.follow_up_enabled or history_complete is not True or eligible is not True:
+            return False
+        if not outbound_message_id or outbound_message_id != latest_message_id:
+            return False
+        with self.db:
+            row = self.db.execute(
+                "SELECT m.sent_at, c.listing_id FROM messages m JOIN chats c ON c.chat_id=m.chat_id "
+                "WHERE m.chat_id=? AND m.message_id=? AND m.direction='out'",
+                (chat_id, outbound_message_id),
+            ).fetchone()
+            if not row or row[1] != listing.id:
+                return False
+            try:
+                sent_at = datetime.fromisoformat(row[0])
+                due = schedule_followup(sent_at, listing.follow_up_delay_minutes,
+                                        timezone=listing.timezone)
+            except (ValueError, TypeError):
+                return False
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO followup_plans(chat_id,outbound_message_id,listing_id,scheduled_at_utc,status) "
+                "VALUES(?,?,?,?, 'pending')",
+                (chat_id, outbound_message_id, listing.id, due.isoformat()),
+            )
+            return cursor.rowcount == 1
+
+    def cancel_followups(self, chat_id: str) -> int:
+        """Cancel pending plans after inbound, opt-out, or manual intervention."""
+        with self.db:
+            return self.db.execute(
+                "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
+                (chat_id,),
+            ).rowcount
+
     def close(self) -> None:
         if self.db is not None:
             self.db.close()
@@ -190,6 +238,11 @@ class Store:
                     if cursor.rowcount == 1:
                         new_messages += 1
                         fresh_ids.add(msg.message_id)
+                        if not bootstrap and msg.direction == "in":
+                            self.db.execute(
+                                "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
+                                (chat.chat_id,),
+                            )
                 # If our latest observed message is outbound, do not propose a reply.
                 if not bootstrap and chat.messages:
                     last = chat.messages[-1]

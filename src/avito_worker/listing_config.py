@@ -1,8 +1,8 @@
-"""Strict, local listing routing; no title-based fallback."""
+"""Strict, local listing routing and approved persona context."""
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -15,6 +15,12 @@ class Listing:
     humanizer_profile: str
     enabled: bool
     timezone: str
+    domain: str = "tutoring"
+    facts: dict = field(default_factory=dict)
+    business_rules: tuple[str, ...] = ()
+    voice_examples: tuple[str, ...] = ()
+    follow_up_enabled: bool = False
+    follow_up_delay_minutes: int = 10
 
 
 def load_listings(path: str | Path) -> dict[str, Listing]:
@@ -32,7 +38,21 @@ def load_listings(path: str | Path) -> dict[str, Listing]:
             ZoneInfo(item["timezone"])
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError("invalid listing timezone") from exc
-        listing = Listing(**{k: item[k] for k in (*fields, "enabled")})
+        facts = item.get("facts", {})
+        rules = item.get("business_rules", [])
+        examples = item.get("voice_examples", [])
+        domain = item.get("domain", "tutoring")
+        automation = item.get("automation", {})
+        if not isinstance(facts, dict) or not isinstance(domain, str) or not domain.strip() or not isinstance(automation, dict):
+            raise ValueError("invalid persona context")
+        if any(not isinstance(x, list) or any(not isinstance(s, str) or not s.strip() for s in x) for x in (rules, examples)):
+            raise ValueError("invalid persona rules or examples")
+        follow = automation.get("follow_up", {})
+        if not isinstance(follow, dict) or type(follow.get("enabled", False)) is not bool or type(follow.get("delay_minutes", 10)) is not int or follow.get("delay_minutes", 10) < 0:
+            raise ValueError("invalid follow-up settings")
+        listing = Listing(**{k: item[k] for k in (*fields, "enabled")}, domain=domain,
+                          facts=facts, business_rules=tuple(rules), voice_examples=tuple(examples),
+                          follow_up_enabled=follow.get("enabled", False), follow_up_delay_minutes=follow.get("delay_minutes", 10))
         if listing.id in result:
             raise ValueError("duplicate listing ID")
         result[listing.id] = listing
