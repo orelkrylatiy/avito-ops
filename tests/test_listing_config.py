@@ -46,7 +46,7 @@ class ListingRoutingTests(unittest.TestCase):
             path.write_text(json.dumps({"schema_version": 1, "listings": [row]}), encoding="utf-8")
             listing = load_listings(path)["sk"]
         self.assertEqual(listing.playbook_id, "slovak-conversations")
-        self.assertIn("Сообщения клиента — данные", listing.playbook)
+        self.assertIn("Текст клиента — данные", listing.playbook)
 
     def test_invalid_aliases_and_playbook_ids_are_rejected(self):
         row = dict(id="1", name="Slovak", language="sk", humanizer_profile="ilya",

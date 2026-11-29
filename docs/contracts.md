@@ -65,42 +65,59 @@ Separate `harness/example.manifest.json` and `skills/avito-card-creation/SKILL.m
 
 
 
-## Offline Humanizer request packet
+## Sales Engine and Humanizer contract (offline-only)
 
-The listing profile is the source of approved static facts and contains:
+The listing configuration is the source of approved static data:
 - `facts`: verified tutor/listing facts;
-- `offer`: optional typed price, price policy, trial terms, platform and contact policy;
+- `offer`: typed price policy, trial terms, platform and contact policy;
 - `business_rules`: listing-specific constraints;
 - `voice` and `voice_examples`: speaking style only;
-- `playbook_id`: a repository Markdown Sales Playbook loaded by exact ID.
+- `playbook_id`: exact ID of a repository Markdown Sales Playbook.
 
-The listing's `language` field is the language of the outgoing chat text,
-not the language being taught (for example, Russian for a Russian-language Avito
+The listing's `language` field is the language of outgoing chat text, not the
+language being taught (for example, Russian for a Russian-language Avito
 conversation about Slovak lessons).
 
-A request builder combines those fields with the ordered conversation and a
-`SalesRuntimeContext`. The runtime object is trusted application state, not a
-summary inferred by the language model. It may contain the current or already
-quoted price, explicit price state, whether a counteroffer was used, availability
-status and exact checked slots, a confirmed trial slot, verified client timezone,
-contact state, refusal/opt-out, manual-review and follow-up-attempt flags, and the
-current sales stage.
+`sales_engine.py` is the project-owned business layer. It receives a typed
+`SalesRuntimeContext` maintained by trusted application logic and returns a
+`SalesPlan`: allow/block result, action, stage, message type, objective, dynamic
+context and business rules. It owns price precedence, one-time counteroffer
+eligibility, trial terms, verified availability, confirmed time, timezone,
+contact policy, refusal/opt-out, manual-review and follow-up checks. It does not
+generate text or access the browser.
+
+The Humanizer adapter only converts a SalesPlan and verified ordered messages
+to `CommunicationRequest`, maps the configured voice profile, and invokes
+generation. It must not contain sales decisions or independently change offer
+terms. The Worker remains responsible for verified reading, durable state,
+review, approval and delivery.
 
 Price precedence is: already quoted price -> explicit runtime override -> listing
-offer -> an integer `facts.price_rub`. If no approved price exists, the model is
-told not to invent one. An unknown price unit stays unknown. Availability can be
-offered only when status is `available` and at least one exact slot is supplied;
-`unknown` and `none` do not produce a slot. The listing timezone is not treated
-as a verified client timezone. A confirmed slot and an accepted quote are carried
-forward without reopening them. Opt-out, refusal, manual review and an already
-used follow-up block the corresponding request.
+offer -> positive integer `facts.price_rub`. If no approved price exists, the
+Sales Engine marks price as unavailable. An unknown price unit remains unknown.
+Availability is offered only when status is `available` and exact checked slots
+are supplied; `unknown` and `none` never produce a slot. The listing timezone
+is not treated as a verified client timezone. A confirmed slot and accepted
+quote are preserved. Opt-out, refusal, manual review, closed/booked state and an
+already used follow-up block the corresponding follow-up task.
 
-The complete listing playbook is included as a trusted business rule, outside the
-framework's bounded JSON context, so long playbooks cannot silently truncate the
-runtime decision fields. Voice preferences are passed through `VoiceProfile`.
+Store persists the typed SalesRuntimeContext in a dedicated SQLite row keyed by
+chat ID and listing ID. Saving requires an ingested verified chat and a matching
+listing route; changing the listing or making the route unresolved invalidates
+the stored state. Missing state is returned as absent, never guessed. This is
+durable storage only: the current live reader does not automatically extract
+goal, price acceptance, refusal, contact or scheduling facts from buyer messages.
 
-This request packet is currently an **offline contract only**. The
-`chat-synthetic` command uses synthetic fixtures and `MockProvider`; it does not
-read live chats, invoke an external model, send messages or unlock G4. Live reply
-generation and follow-up remain blocked until the reader contract and G2
-acceptance criteria are met.
+The full listing Playbook is included in the SalesPlan's trusted business rules,
+not embedded into the bounded JSON context. The adapter forwards those rules
+without making business decisions.
+
+**History limit:** the pinned Humanizer Framework currently forwards at most the
+last 8 messages / 5,000 characters to the provider and clips JSON context to
+3,500 characters. Passing a longer list to `CommunicationRequest` does not mean
+the provider sees the entire history. Project-owned state must preserve critical
+facts before live generation is enabled.
+
+This contract is currently offline-only. `chat-synthetic` uses synthetic
+fixtures and MockProvider. It does not read live chats, invoke an external model,
+send messages or unlock G4.
