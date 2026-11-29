@@ -134,6 +134,13 @@ text falls back to the trusted stored stage. This is intentionally a narrow
 deterministic router, not an NLP classifier; the conversation is still passed to
 Humanizer for natural-language formulation.
 
+The SalesPlan objective is a stable action key (for example,
+answer_and_discover_goal or coordinate_time), not a natural-language prompt.
+Detailed sales strategy and wording guidance come from the private shared
+sales-playbook file and the selected persona instructions. Do not add persona
+copy or general sales scripts to sales_engine.py; keep only deterministic state,
+validation and safety constraints in code.
+
 The Humanizer adapter only converts a SalesPlan and verified ordered messages
 to `CommunicationRequest`, maps the configured voice profile, and invokes
 generation. It must not contain sales decisions or independently change offer
