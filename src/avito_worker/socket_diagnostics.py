@@ -1,4 +1,4 @@
-"""Opt-in, metadata-only passive WebSocket diagnostics; never triggers a poll."""
+"""Metadata-only passive WebSocket diagnostics; never triggers a poll."""
 from __future__ import annotations
 
 import asyncio
