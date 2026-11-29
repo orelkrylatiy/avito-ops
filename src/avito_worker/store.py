@@ -1,8 +1,10 @@
 """Local durable inbox, draft queue and audit. No automatic outbound sends."""
 
+import hashlib
 import os
 import sqlite3
 import stat
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -93,6 +95,15 @@ CREATE TABLE IF NOT EXISTS followup_outbox (
 CREATE TRIGGER IF NOT EXISTS followup_outbox_immutable_body
 BEFORE UPDATE OF body, body_sha256 ON followup_outbox
 BEGIN SELECT RAISE(ABORT, 'outbox body is immutable'); END;
+CREATE TABLE IF NOT EXISTS test_send_attempts (
+    attempt_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    body_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('sending','sent','unknown')),
+    created_at_utc TEXT NOT NULL,
+    attempted_at_utc TEXT NOT NULL,
+    confirmed_at_utc TEXT
+);
 CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
 """
 
@@ -173,6 +184,7 @@ class Store:
             # A claimed attempt from a previous owner might have clicked send.
             # Under the Store lock it is safe to conservatively mark it unknown.
             self.db.execute("UPDATE followup_outbox SET status='unknown' WHERE status='sending'")
+            self.db.execute("UPDATE test_send_attempts SET status='unknown' WHERE status='sending'")
             self.db.commit()
         except BaseException:
             self.close()
@@ -303,6 +315,52 @@ class Store:
                 (text, now_utc, chat_id, outbound_message_id, listing_id, now_utc),
             )
             return cursor.rowcount == 1
+
+    def begin_test_send(self, chat_id: str, body: str) -> str:
+        """Persist a one-shot test-send attempt before the browser click.
+
+        Only the body digest is stored. An interrupted 'sending' attempt becomes
+        'unknown' on the next Store open and must never be retried automatically.
+        """
+        if not isinstance(chat_id, str) or not chat_id:
+            raise ValueError("test chat ID required")
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError("test message body required")
+        attempt_id = uuid.uuid4().hex
+        digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        now = utc_now()
+        with self.db:
+            self.db.execute(
+                "INSERT INTO test_send_attempts(attempt_id,chat_id,body_sha256,status,created_at_utc,attempted_at_utc) "
+                "VALUES(?,?,?,'sending',?,?)",
+                (attempt_id, chat_id, digest, now, now),
+            )
+        return attempt_id
+
+    def finish_test_send(self, attempt_id: str, *, confirmed: bool) -> bool:
+        """Mark visible UI confirmation as sent; every ambiguous result is unknown."""
+        if type(confirmed) is not bool:
+            raise ValueError("confirmed must be boolean")
+        status = "sent" if confirmed else "unknown"
+        now = utc_now()
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE test_send_attempts SET status=?,confirmed_at_utc=? "
+                "WHERE attempt_id=? AND status='sending'",
+                (status, now if confirmed else None, attempt_id),
+            )
+            return cursor.rowcount == 1
+
+    def test_send_attempt(self, attempt_id: str) -> dict[str, str] | None:
+        row = self.db.execute(
+            "SELECT attempt_id,chat_id,status,created_at_utc,attempted_at_utc,confirmed_at_utc "
+            "FROM test_send_attempts WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+        if not row:
+            return None
+        keys = ("attempt_id", "chat_id", "status", "created_at_utc", "attempted_at_utc", "confirmed_at_utc")
+        return dict(zip(keys, row))
 
     def close(self) -> None:
         if self.db is not None:

@@ -17,7 +17,9 @@ Dedicated Chrome profile (local Linux or VPS)
           |
   [future] Telegram approval UI
           |
-  [future] one-shot guarded UI sender
+  [manual test only] allowlisted one-shot UI sender
+          |
+  [future] verified reply/follow-up sender
 ```
 
 ## Boundaries
@@ -28,7 +30,8 @@ Dedicated Chrome profile (local Linux or VPS)
 | Core | Select new messages, route to review | Depend on CSS selectors |
 | Store | Transactional ingestion, uniqueness, bootstrap flag, draft lifecycle | Parse Avito HTML |
 | Composer (future) | Propose replies based on approved facts | Confirm unavailable slots, invent pricing |
-| Sender (future) | Execute exactly one human-approved UI send | Blind retries, self-replies |
+| Test sender | Execute one manually typed, explicitly confirmed UI send to `AVITO_TEST_CHAT_ID` | Arbitrary chats, AI drafts, blind retries |
+| Production sender (future) | Execute one approved reply after fresh verified reader evidence | Unverified direction, stale drafts, blind retries |
 | Listing Harness | Prepare/edit/publish only after authorization | Messaging or changing ad spend |
 
 ## Durable facts
@@ -37,7 +40,7 @@ Dedicated Chrome profile (local Linux or VPS)
 - `drafts` has unique `(chat_id, source_message_id)`.
 - Historical first snapshot is recorded by `bootstrap`, **not** turned into leads.
 - A task is created only when the latest verified observed chat message is **incoming and newly discovered**.
-- Current task text is NULL: the composer is not yet implemented. No generated text can be accidentally sent.
+- Current live task text is NULL and Humanizer is not connected to live chats. The manual `send-test` path accepts only owner-entered text for an allowlisted test chat; it cannot send generated lead replies.
 - `Store.ingest` writes transactionally.
 - A live DOM mismatch raises `ReconRequired` rather than returning `[]`.
 - The CLI prints counts/IDs, not private message bodies.
@@ -49,7 +52,7 @@ Dedicated Chrome profile (local Linux or VPS)
 - Message IDs can be missing in Avito DOM. The future adapter must derive stable IDs only from proven stable elements; identical texts and timestamps are a required test. Don't use chat order or text alone as the key.
 - Opening a chat may mark it read; don't use unread marker as the only indication of new messages.
 - Live browser errors/partial pagination require a distinguishable failure state, not "zero messages".
-- Real sender must record durable `sending/unknown` before the click and reconcile on visible outbound confirmation; no retries of irreversible clicks.
+- The manual test sender records durable `sending/unknown` before one click and never retries an uncertain attempt. A production sender still requires verified message identity/direction and fresh conversation evidence.
 - `watch` is a low-frequency loop; for a single-shot VPS timer use `once`. Implement single-instance process lock before production.
 - Remote Chrome MCP is an optional browser host/human handoff, not a business-logic dependency.
 

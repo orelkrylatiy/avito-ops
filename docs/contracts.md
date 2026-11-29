@@ -41,12 +41,19 @@ No side effects on the website are required for fixture ingestion.
 
 An agent must **not** set `sent` merely because a DOM button was clicked or because a network call returned HTTP 200.
 
-`FollowupOutbox` is currently an offline, single-use approval-state building
-block. It stages only an existing active follow-up draft, requires approval of
-the exact immutable body, and moves an interrupted `sending` state to `unknown`
-when the locked store is reopened. It has no sender, no success-confirmation
-transition, no retry and no live approval interface. A claim does not authorize
-any browser action; `guarded_send` remains blocked.
+`FollowupOutbox` remains an offline, single-use approval-state building block
+for follow-up drafts; it has no browser sender or live approval interface.
+Separately, `send-test` is a manual one-shot UI test path limited to the exact
+`AVITO_TEST_CHAT_ID` configured in the private environment. It does not use
+Humanizer, process live leads, or send follow-ups. The owner types the exact
+message and confirms `SEND <full-channel-id>` in the terminal. `guarded_send`
+validates the allowlist, visible account, exact target chat, unchanged reviewed
+body and explicit confirmation; it is no longer an unconditional refusal.
+The sender persists `sending` before one UI click and marks an interrupted or
+ambiguous attempt `unknown`. It never retries. Success requires the exact new
+message text to appear in the thread and the composer to clear. This UI evidence
+is sufficient only for a manually selected test send, not for automatic reply
+processing or production delivery guarantees.
 
 ## Telegram contract (future)
 

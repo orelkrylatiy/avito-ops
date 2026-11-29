@@ -1,6 +1,6 @@
-"""Deterministic CLI: offline fixture run or safe CDP connectivity probe.
+"""Deterministic CLI for fixtures, read-only observation and allowlisted test sends.
 
-Live inbox parsing and sending intentionally require local reconnaissance.
+Production inbox parsing and automated sends remain gated on live reconnaissance.
 """
 
 import argparse
@@ -73,6 +73,18 @@ def parser() -> argparse.ArgumentParser:
     sockets.add_argument("--retention-hours", type=int, default=24, help="Retention, 1..168 hours")
     sockets.add_argument("--cdp", help="Loopback Chrome CDP endpoint")
     sockets.add_argument("--expected-account-name", default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"))
+    for name in ("inspect-send-ui", "send-test"):
+        send_cmd = commands.add_parser(
+            name,
+            help="Inspect or send one manually confirmed message to AVITO_TEST_CHAT_ID only",
+        )
+        send_cmd.add_argument("--chat-id", required=True, help="Exact channel ID of the allowlisted test conversation")
+        send_cmd.add_argument("--cdp", help="Loopback CDP endpoint for the configured Work Chrome")
+        send_cmd.add_argument(
+            "--expected-account-name",
+            default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
+            help="Exact visible seller/profile name used as an account guard",
+        )
     commands.add_parser("tasks")
     commands.add_parser("followups", help="Show follow-up plan metadata without message text")
     due = commands.add_parser("followups-due", help="Show due candidates; fresh chat verification still required")
@@ -145,6 +157,44 @@ async def execute(args: argparse.Namespace) -> None:
             result = await observe_sockets(cdp_url, args.expected_account_name or "",
                                            Path(args.db).absolute().parent / "socket-diagnostics",
                                            args.duration, args.retention_hours)
+            print(json.dumps(result, ensure_ascii=False))
+            return
+        if args.action in ("inspect-send-ui", "send-test"):
+            from .guards import HumanRequired
+            from .sender import inspect_send_ui, send_one_test_message
+
+            configured_test_chat = os.environ.get("AVITO_TEST_CHAT_ID", "")
+            if not configured_test_chat or configured_test_chat != args.chat_id:
+                raise HumanRequired(
+                    "Set AVITO_TEST_CHAT_ID to this exact owner-verified test conversation before using the test sender."
+                )
+            cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
+            if not cdp_url:
+                raise HumanRequired("Set AVITO_CDP_URL in the private environment.")
+            if args.action == "inspect-send-ui":
+                result = await inspect_send_ui(
+                    cdp_url, args.chat_id, args.expected_account_name or "",
+                    os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                    os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                )
+                print(json.dumps(result, ensure_ascii=False))
+                return
+            if not sys.stdin.isatty():
+                raise HumanRequired("send-test requires an interactive terminal; piped input is not accepted.")
+            body = input("Enter the exact test message to send: ")
+            print("Review the exact text above in this terminal. This will send once to the allowlisted test chat.")
+            confirmation = input(f"Type SEND {args.chat_id} to confirm: ")
+            result = await send_one_test_message(
+                store=store,
+                cdp_url=cdp_url,
+                chat_id=args.chat_id,
+                allowlisted_chat_id=configured_test_chat,
+                expected_account_name=args.expected_account_name or "",
+                user_data_dir=os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                profile_directory=os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                body=body,
+                confirmation=confirmation,
+            )
             print(json.dumps(result, ensure_ascii=False))
             return
         if args.action == "followups":

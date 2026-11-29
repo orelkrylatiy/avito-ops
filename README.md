@@ -19,7 +19,7 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
   an unread channel is reported as a candidate, never assigned a fabricated message ID.
 - Existing listing Harness and its offline tests.
 
-**Not working yet:** per-message ingestion/deduplication, full conversation coverage, WebSocket wake-up consumer, Telegram integration, AI composer, sending messages. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
+**Not working yet:** live per-message ingestion/deduplication, verified full conversation history, WebSocket wake-up consumer, Telegram integration, live AI reply generation and automatic replies. A separate manual one-shot test sender is available only for an explicitly allowlisted test conversation; it is not connected to lead processing or Humanizer. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
 The regular `list-watch` command (including `./scripts/run-worker.sh`) now starts
 passive WebSocket metadata logging in the background. It records consecutive
@@ -31,12 +31,19 @@ set -a; source .env.local; set +a
 avito-worker --db .avito-local/recon-2026-11-29.sqlite3 socket-diagnostics --duration 30
 ```
 
-Both modes record only bounded metadata in the private
-`.avito-local/socket-diagnostics/` directory, never frame values, URLs, tokens or
-message text. It keeps at most 10 files of 256 KiB; files older than the selected
-retention (24 hours by default) are deleted when diagnostics next run. Existing
-sockets may be reported with an unknown endpoint because they predate attachment.
-Diagnostics are off by default and do not cause DOM checks or sending.
+The background mode is enabled by default for `list-watch` (including
+`./scripts/run-worker.sh`) and can be disabled with `--no-socket-diagnostics`.
+The standalone `socket-diagnostics` command is opt-in. Both modes record only
+bounded metadata in the private `.avito-local/socket-diagnostics/` directory:
+frame direction, size, JSON top-level field names, validated static-looking
+`method`/`event` labels, and sanitized host/path labels. They never record frame
+payload values, request IDs, `params`, `result`, URLs/query strings, tokens or
+message text. The observer uses five-minute windows, reattaches between windows,
+and retries after 30 seconds on errors. It keeps at most 10 files of 256 KiB;
+files older than the selected retention (24 hours by default) are deleted when
+diagnostics next run. Existing sockets may be reported with an unknown endpoint
+because they predate attachment. **This is diagnostics only:** it does not
+identify new-message events, wake the reader, trigger DOM checks, or send messages.
 
 ## Quickstart: offline
 
@@ -74,10 +81,12 @@ count. It does not read or modify conversations.
 the inbox page. If Chrome is stopped, it starts Chrome with the configured
 profile and opens that same page. `once`, `bootstrap` and `watch` do this
 automatically before reading. Set `AVITO_EXPECTED_ACCOUNT_NAME` in the private
-environment so each live run checks the visible seller profile. The worker
-never enters credentials or clicks a
-conversation. If the account needs login, solve it manually in the visible
-browser. The current live reader still refuses incomplete conversation data.
+environment so each live run checks the visible seller profile. The read-only list and inbox commands never enter credentials or
+open a conversation row. The separate `send-test` command can open only the
+allowlisted `AVITO_TEST_CHAT_ID` and sends only after interactive owner
+confirmation. If the account needs login or CAPTCHA, stop and complete it
+manually in the visible browser. The production live reader still refuses
+incomplete conversation data.
 
 `once --cdp` and `bootstrap --cdp` require `--expected-account-name` (or `AVITO_EXPECTED_ACCOUNT_NAME`) to match the visible profile. Even after that check, the current live non-empty inbox reports `ReconRequired`: the adapter refuses to ingest a partial conversation list or messages without explicit stable identifiers, direction and timestamps.
 
@@ -96,6 +105,8 @@ browser. The current live reader still refuses incomplete conversation data.
 | `list-bootstrap` | Seed IDs from currently visible rows; creates no message tasks |
 | `list-once` | Record visible rows and report previously unseen stable channel IDs |
 | `list-watch --adaptive` | Foreground list observer with an adaptive interval and passive socket metadata logging; no replies |
+| `inspect-send-ui --chat-id ID` | Inspect composer/button candidates in the configured test conversation; may mark it read, never sends |
+| `send-test --chat-id ID` | Send one manually typed message only to `AVITO_TEST_CHAT_ID`, after full-ID confirmation |
 
 The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
 
@@ -109,6 +120,52 @@ the same browser profile or database. The adaptive mode schedules scan starts
 activity signal. This is polling cadence only, not a follow-up timer: signals
 may be platform events, the live last-outbound time is unverified, and the burst
 window is reset on process restart. Slow scans can take longer than one minute.
+
+## Manual one-shot test send (test conversation only)
+
+The Worker includes a deliberately separate UI test sender. It does **not** reply to
+new leads, use Humanizer, run in the background, or send follow-ups. It sends only
+one message typed by the owner, after an exact target/account check and a terminal
+confirmation. Configure `AVITO_TEST_CHAT_ID` in the private `.env.local` with the
+channel ID of an owner-controlled test conversation. Do not point this setting at
+a real customer chat.
+
+Stop `list-watch` and any other Worker process using the same SQLite database
+before running either command: the database has a single-instance lock. Keep the
+Listing Harness closed as well because both workflows use the same Chrome profile.
+
+Opening a conversation can mark it read. First inspect the UI without sending.
+**Stop `./scripts/run-worker.sh` with Ctrl+C before running either command below**:
+the watcher and the one-shot commands share the same SQLite single-instance lock
+and Chrome profile. Do not run them concurrently.
+
+```bash
+set -a; source .env.local; set +a
+avito-worker inspect-send-ui --chat-id "$AVITO_TEST_CHAT_ID"
+```
+
+The inspection prints only candidate composer/button labels and metadata. If there
+is not exactly one recognizable composer and send button, sending stops; share the
+redacted inspection output rather than guessing selectors.
+
+To send one manually entered test message:
+
+```bash
+avito-worker send-test --chat-id "$AVITO_TEST_CHAT_ID"
+```
+
+The terminal asks for the exact text and then requires typing
+`SEND <full-channel-id>`. Before the single UI click, the Worker persists an
+attempt record containing the target ID and body digest (not the body). It confirms
+success only when the exact text appears as a new message node and the composer is
+cleared. If the result is ambiguous or the process stops after the click, the
+attempt becomes `unknown`; **never retry it automatically**. Check the visible
+conversation manually before starting a new test.
+
+This proves only that a manually approved UI test message can be sent in the
+selected test conversation. It does not unblock live reading, automatic replies,
+or follow-up sending. The live reader still fails closed until message identity,
+author, ordering, history coverage and listing routing are verified.
 
 ## Listing creation/editing
 

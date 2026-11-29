@@ -432,7 +432,11 @@ class WorkerTest(unittest.TestCase):
 
     def test_no_send_without_approval_transport(self):
         with self.assertRaises(OperationBlocked):
-            guarded_send("chat", "text")
+            guarded_send(
+                target_chat_id="test-chat", allowlisted_chat_id="test-chat", visible_chat_id="test-chat",
+                expected_account_name="Synthetic Seller", account_verified=True,
+                body="text", reviewed_body="text", confirmation="wrong",
+            )
 
     def test_humanizer_dry_run_uses_local_mock_and_returns_metadata_only(self):
         result = run_fixture_dry_run(FIXTURES / "humanizer-dry-run.json")

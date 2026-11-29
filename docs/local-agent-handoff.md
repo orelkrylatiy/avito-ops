@@ -7,7 +7,7 @@ Turn the scaffold into a **reliable read-only browser inbox observer** for the o
 ## Current repository state (2026-11-29)
 
 - Legacy frontend, FastAPI backend, resale/outreach, old n8n workflows and historical tests were intentionally removed from this proposed refactor. Their history remains recoverable from Git.
-- `src/avito_worker/` has validated fixture reader, CLI, SQLite, safety guards and a read-only live CDP reader that fails closed unless the expected visible profile name matches and inbox coverage/identity are verified.
+- `src/avito_worker/` has validated fixture reader, CLI, SQLite, safety guards and a read-only live CDP reader that fails closed unless the expected visible profile name matches and inbox coverage/identity are verified. A separate manual one-shot test sender is limited to `AVITO_TEST_CHAT_ID`, owner-entered text and full-ID terminal confirmation; it is not connected to AI/live lead processing.
 - `harness/` plus the listing creation skill were preserved for authorized listing work.
 - On 2026-11-29, the owner authorized read-only reconnaissance through the already authenticated Chrome. DOM and sanitized WebSocket metadata were inspected; no message text, socket payloads, credentials or screenshots were retained. One conversation whose last seller message showed a read receipt was opened; whether that changed unread state was not measured. No message was sent and no inbox data was ingested.
 - Reconnaissance is documented in `docs/reports/2026-11-29-browser-recon.md`. The current page does not expose stable message IDs, explicit direction/timestamps or complete inbox coverage in its visible DOM. `CDPReader.read_chats()` requires an expected visible account name, then raises `ReconRequired` rather than importing partial data.
@@ -24,7 +24,7 @@ Start by reading `AGENTS.md` and `docs/recon-playbook.md`. Work in a dedicated u
 6. Implement a `LiveCDPReader` satisfying `ChatReader`, with tests that fail closed on missing selectors/login/CAPTCHA/partial lists.
 7. Run `bootstrap` manually once, then `once` twice on an authorized account. Confirm zero replay tasks and reproducible fresh detection. Collect *redacted* evidence only.
 8. Verify the built-in POSIX **single-instance** database lock and add bounded retry for read-only browser operations. Do not retry sends.
-9. Only after a stable reader: Telegram **notifications**; then policy-based draft composer with approved school facts; then gated sending, separately reviewed.
+9. A manual test-only UI sender exists for an owner-controlled allowlisted chat. Do not extend it to lead automation until the reader proves stable message IDs, direction, ordering, complete history and listing routing. Only then add Telegram **notifications**, policy-based draft generation and a separately reviewed production sender.
 
 ## Local Humanizer integration status (2026-11-29)
 
