@@ -15,8 +15,8 @@
 - **G1: BLOCKED.** Read-only inbox and WebSocket reconnaissance is recorded in `docs/reports/2026-11-29-browser-recon.md`. The visible DOM lacks stable per-message IDs, explicit direction/timestamps, and proven complete conversation coverage. Opening a chat may also change its unread state; that effect is not measured.
 - **G2: guarded preflight only.** `CDPReader` validates the live view and refuses partial ingestion with `ReconRequired`. Bootstrap/once against a non-empty live inbox are not yet safe.
 - Offline Harness remains available independently; its Slovak Unicode round-trip test exercises deterministic preparation only and creates no listing.
-- Humanizer Framework is pinned as an optional dependency for a synthetic MockProvider dry-run. This validates package wiring only; it does not draft from Avito messages. Telegram transport remains unimplemented, and no messages are sent.
+- Humanizer Framework is pinned as an optional dependency. Offline-only request assembly now combines listing facts, structured offer, Sales Playbook, voice profile and a validated per-conversation runtime snapshot. `chat-synthetic` exercises the package with `MockProvider` and synthetic data only. **G4 remains blocked/not started**: no live conversation text is passed to Humanizer, no live draft is generated, and no message is sent. Telegram transport remains unimplemented.
 - Work Chrome session preparation is automated: the CLI reuses the running profile or starts Chrome with that profile when stopped, then opens only the Messenger inbox. Live `once` passed the configured account and unfiltered-state guards but remains blocked at complete conversation coverage; no message history was ingested. Launching a second Chrome process against an already-running profile is refused.
 
-The local agent should complete only G1/G2 first. No G3–G6 implementation until G2 has real evidence.
+The local agent should complete only G1/G2 first. No live G3–G6 implementation until G2 has real evidence. The synthetic request packet is a local contract test only and must not be connected to live messages.
 

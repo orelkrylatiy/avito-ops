@@ -44,6 +44,7 @@ Dedicated Chrome profile (local Linux or VPS)
 - Historical first snapshot is recorded by `bootstrap`, **not** turned into leads.
 - A task is created only when the latest verified observed chat message is **incoming and newly discovered**.
 - Current live task text is NULL and Humanizer is not connected to live chats. The manual `send-test` path accepts only owner-entered text for an allowlisted test chat; it cannot send generated lead replies.
+- Humanizer request assembly now has a synthetic-only contract: exact listing route -> approved facts/offer/playbook/voice -> trusted per-chat runtime state -> bounded conversation -> prompt package. `chat-synthetic` exercises it with MockProvider only; it is not connected to the live reader or sender.
 - `route-scan` uses exact listing names/aliases and persists title evidence per channel. A changed/missing/stale title is rechecked; unresolved or disabled listings stay in manual review.
 - `Store.ingest` writes transactionally.
 - A live DOM mismatch raises `ReconRequired` rather than returning `[]`.
@@ -62,3 +63,17 @@ Dedicated Chrome profile (local Linux or VPS)
 
 See `docs/contracts.md` and `docs/recon-playbook.md`.
 
+
+
+## Offline reply packet (not a live composer)
+
+The current Humanizer adapter can prepare a listing-specific request from approved
+facts, a typed offer, voice preferences, the repository Sales Playbook and a
+validated `SalesRuntimeContext`. The runtime snapshot carries quote/acceptance
+state, checked availability, confirmed slot, verified client timezone, contact
+state, opt-out and manual-review flags. It is supplied by trusted application
+logic; the model must not infer it from buyer text.
+
+Only the synthetic `chat-synthetic` command reaches a provider, and that provider
+is always local `MockProvider`. Live message history is still unavailable under
+the reader's G2 gate, so no production reply or follow-up generation is wired.

@@ -5,20 +5,58 @@
       "id": "REPLACE_WITH_VERIFIED_LISTING_ID",
       "name": "Пример: словацкий язык",
       "enabled": false,
-      "language": "sk",
+      "language": "ru",
       "humanizer_profile": "slovak-tutor",
       "domain": "tutoring",
       "aliases": ["Словацкий язык с нуля", "Словацкий для поступления"],
       "playbook_id": "slovak-conversations",
       "timezone": "Europe/Moscow",
-      "facts": {},
+      "facts": {
+        "teacher": "Илья",
+        "country": "Словакия",
+        "years_in_slovakia": 10
+      },
+      "offer": {
+        "price_rub": 2200,
+        "price_unit": null,
+        "price_policy": "on_request",
+        "counteroffer_price_rub": null,
+        "trial": {
+          "available": true,
+          "free": true,
+          "duration_minutes": null
+        },
+        "platform": null,
+        "contact": {
+          "policy": "ask_client",
+          "channel": "Telegram",
+          "handle": null
+        }
+      },
       "business_rules": [],
+      "voice": {
+        "description": "Живая короткая переписка преподавателя в Avito",
+        "prefer": [
+          "Сначала прямой ответ на вопрос клиента",
+          "Один конкретный следующий шаг, если он уместен"
+        ],
+        "avoid": [
+          "Канцелярит и рекламные штампы",
+          "Неподтвержденные обещания и общие похвалы"
+        ]
+      },
       "voice_examples": [],
       "automation": {
         "follow_up": {
           "enabled": false,
           "delay_minutes": 10,
-          "quiet_hours": {"enabled": true, "start": "22:00", "end": "09:00", "timezone": "Europe/Moscow"}
+          "max_attempts": 1,
+          "quiet_hours": {
+            "enabled": true,
+            "start": "22:00",
+            "end": "09:00",
+            "timezone": "Europe/Moscow"
+          }
         }
       }
     }

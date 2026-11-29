@@ -26,15 +26,19 @@ Start by reading `AGENTS.md` and `docs/recon-playbook.md`. Work in a dedicated u
 8. Verify the built-in POSIX **single-instance** database lock and add bounded retry for read-only browser operations. Do not retry sends.
 9. A manual test-only UI sender exists for an owner-controlled allowlisted chat. Do not extend it to lead automation until the reader proves stable message IDs, direction, ordering, complete history and listing routing. Only then add Telegram **notifications**, policy-based draft generation and a separately reviewed production sender.
 
-## Local Humanizer integration status (2026-11-29)
+## Local Humanizer integration status (2026-11-30)
 
 Humanizer Framework is pinned as an optional dependency at commit
-`6e931d0da7f84f809728c61fb894fca667fc40cb`. The only enabled integration is
-`avito-worker humanizer-dry-run --fixture tests/fixtures/humanizer-dry-run.json`;
-it uses `MockProvider`, disables framework telemetry for this command, and emits
-metadata only. No live conversation text is passed to Humanizer. Telegram has no
-transport configured; do not add credentials or send notifications before G2
-acceptance. The local `.env.local` stores the Work Chrome CDP/profile settings
+`6e931d0da7f84f809728c61fb894fca667fc40cb`. Offline request assembly now combines
+approved listing facts, typed offer terms, the repository Sales Playbook, voice
+preferences and a validated per-conversation runtime snapshot. The
+`chat-synthetic` command uses only synthetic fixtures and a local
+`MockProvider`; it does not open Chrome, read live chats, call an external model
+or send messages. This is prompt-packet validation only, not G4 completion.
+No live conversation text is passed to Humanizer. G2 remains blocked by missing
+stable message IDs/direction/timestamps and complete history coverage. Telegram
+has no transport configured; do not add credentials or send notifications before
+G2 acceptance. The local `.env.local` stores the Work Chrome CDP/profile settings
 and expected seller name, and is ignored by Git. `open-messenger` reuses the running Chrome or starts it
 with that profile if it is stopped. Live `once`/`bootstrap`/`watch` do the same
 before inspecting the inbox. The flow opens only the inbox route, never clicks

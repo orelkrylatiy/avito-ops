@@ -63,3 +63,44 @@ Transport-neutral lead event: `source=avito`, stable `chat_id`, optional `listin
 
 Separate `harness/example.manifest.json` and `skills/avito-card-creation/SKILL.md`. No shared queue with messenger; publication has its own durable ledger, evidence check and approval. No mass duplicates or automatic paid steps.
 
+
+
+## Offline Humanizer request packet
+
+The listing profile is the source of approved static facts and contains:
+- `facts`: verified tutor/listing facts;
+- `offer`: optional typed price, price policy, trial terms, platform and contact policy;
+- `business_rules`: listing-specific constraints;
+- `voice` and `voice_examples`: speaking style only;
+- `playbook_id`: a repository Markdown Sales Playbook loaded by exact ID.
+
+The listing's `language` field is the language of the outgoing chat text,
+not the language being taught (for example, Russian for a Russian-language Avito
+conversation about Slovak lessons).
+
+A request builder combines those fields with the ordered conversation and a
+`SalesRuntimeContext`. The runtime object is trusted application state, not a
+summary inferred by the language model. It may contain the current or already
+quoted price, explicit price state, whether a counteroffer was used, availability
+status and exact checked slots, a confirmed trial slot, verified client timezone,
+contact state, refusal/opt-out, manual-review and follow-up-attempt flags, and the
+current sales stage.
+
+Price precedence is: already quoted price -> explicit runtime override -> listing
+offer -> an integer `facts.price_rub`. If no approved price exists, the model is
+told not to invent one. An unknown price unit stays unknown. Availability can be
+offered only when status is `available` and at least one exact slot is supplied;
+`unknown` and `none` do not produce a slot. The listing timezone is not treated
+as a verified client timezone. A confirmed slot and an accepted quote are carried
+forward without reopening them. Opt-out, refusal, manual review and an already
+used follow-up block the corresponding request.
+
+The complete listing playbook is included as a trusted business rule, outside the
+framework's bounded JSON context, so long playbooks cannot silently truncate the
+runtime decision fields. Voice preferences are passed through `VoiceProfile`.
+
+This request packet is currently an **offline contract only**. The
+`chat-synthetic` command uses synthetic fixtures and `MockProvider`; it does not
+read live chats, invoke an external model, send messages or unlock G4. Live reply
+generation and follow-up remain blocked until the reader contract and G2
+acceptance criteria are met.

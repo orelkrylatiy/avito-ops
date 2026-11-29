@@ -18,6 +18,9 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
   signal requires both `data-read=false` and Avito's `message_unread` preview class;
   an unread channel is reported as a candidate, never assigned a fabricated message ID.
 - Existing listing Harness and its offline tests.
+- Synthetic-only Humanizer request assembly: listing facts, structured offer, Sales Playbook,
+  voice preferences, recent conversation and trusted per-chat runtime state are combined
+  before prompt preparation. The synthetic chat check uses only a local MockProvider.
 
 **Not working yet:** live per-message ingestion/deduplication, verified full conversation history, WebSocket wake-up consumer, Telegram integration, live AI reply generation and automatic replies. A separate manual one-shot test sender is available only for an explicitly allowlisted test conversation; it is not connected to lead processing or Humanizer. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
@@ -103,6 +106,7 @@ incomplete conversation data.
 | `list-watch --adaptive` | Foreground list observer with an adaptive interval and passive socket metadata logging; no replies |
 | `route-scan --limit 25` | Open unmapped or stale dialogs, read only the displayed ad title, and persist a unique title/alias route; opening may mark a chat read |
 | `listing-routes` | Show disabled, ambiguous and unresolved title routes for manual review; prints channel IDs and ad titles only |
+| `chat-synthetic --fixture FILE` | Build and validate a synthetic reply request with MockProvider only; never sends |
 | `inspect-send-ui --chat-id ID` | Inspect composer/button candidates in the configured test conversation; may mark it read, never sends |
 | `send-test --chat-id ID` | Send one manually typed message only to `AVITO_TEST_CHAT_ID`, after full-ID confirmation |
 
@@ -118,6 +122,35 @@ the same browser profile or database. The adaptive mode schedules scan starts
 activity signal. This is polling cadence only, not a follow-up timer: signals
 may be platform events, the live last-outbound time is unverified, and the burst
 window is reset on process restart. Slow scans can take longer than one minute.
+
+## Humanizer Sales Playbook (offline-only)
+
+Each listing can carry an explicit `offer` (price, price policy, trial terms,
+platform and contact policy) and a `voice` profile (description, preferred and
+avoided patterns). The repository playbook supplies the sales stages and hard
+boundaries. Before a request is prepared, the adapter combines those values with
+a typed per-conversation runtime snapshot: current/quoted price, price acceptance,
+verified availability, confirmed trial slot, verified client timezone, contact
+state, opt-out and manual-review flags.
+
+Runtime values are not extracted by guessing from buyer text. The future caller
+must supply them from verified state/configuration. Only a runtime availability
+status of `available` with explicit slots can be offered; unknown or empty
+availability never becomes a promised time. A client timezone is included only
+when independently verified. An already quoted price and an accepted price are
+preserved rather than silently replaced.
+
+Run the offline request/generation check with synthetic data:
+
+```bash
+avito-worker chat-synthetic --fixture tests/fixtures/chat-reply-synthetic.json
+```
+
+This command uses only `MockProvider`, returns a synthetic draft and reports
+`sent=false`. It does not open Chrome, read the database, contact a model API,
+read real conversations or send anything. It validates prompt assembly only.
+**Live Humanizer generation remains blocked** until the G2 reader contract is
+accepted; this feature is not a production reply pipeline.
 
 ## Manual one-shot test send (test conversation only)
 
