@@ -423,7 +423,9 @@ class SalesEngine:
             *listing.business_rules,
         ]
         if listing.playbook:
-            rules.append("Утверждённый Sales Playbook объявления:\n" + listing.playbook)
+            rules.append("Общая стратегия продаж из приватной конфигурации:\n" + listing.playbook)
+        if listing.persona_instructions:
+            rules.append("Инструкции и позиционирование выбранной персоны:\n" + listing.persona_instructions)
         rules.extend([
             "Это решение Sales Engine приложения. Следуй указанному действию и цели; "
             "не выбирай другой этап продажи самостоятельно.",
