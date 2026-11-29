@@ -1,4 +1,4 @@
-"""Opt-in, metadata-only passive WebSocket diagnostics; never triggers a poll."""
+"""Metadata-only passive WebSocket diagnostics; never triggers a poll."""
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +24,7 @@ _MAX_FILES = 10
 
 
 def frame_summary(direction: str, response: dict) -> dict:
-    """Summarize bounded structure only; never retain field values or payload."""
+    """Summarize bounded structure; retain only validated method/event labels, never payload values."""
     if direction not in ('received', 'sent'):
         raise ValueError('invalid frame direction')
     payload = response.get('payloadData', '')
