@@ -93,8 +93,19 @@ browser. The current live reader still refuses incomplete conversation data.
 | `open-messenger` | Reuse/start the configured Work Chrome and open the inbox page |
 | `list-bootstrap` | Seed IDs from currently visible rows; creates no message tasks |
 | `list-once` | Record visible rows and report previously unseen stable channel IDs |
+| `list-watch --adaptive` | Foreground list observer with an adaptive interval; no replies |
 
 The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
+
+To run list monitoring directly in a terminal, configure `.env.local`, bootstrap
+the intended database once with `list-bootstrap`, and run `./scripts/run-worker.sh`.
+The script is explicitly list-only; `./scripts/run-worker.sh full` fails because
+full messaging is not ready. Stop with Ctrl+C. Do not run another worker against
+the same browser profile or database. The adaptive mode schedules scan starts
+7–10 minutes apart, or one minute apart for five minutes after a new unread
+activity signal. This is polling cadence only, not a follow-up timer: signals
+may be platform events, the live last-outbound time is unverified, and the burst
+window is reset on process restart. Slow scans can take longer than one minute.
 
 ## Listing creation/editing
 

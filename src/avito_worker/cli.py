@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 from .adapters import CDPReader, FixtureReader
@@ -41,9 +42,12 @@ def parser() -> argparse.ArgumentParser:
         )
         if name == "watch":
             cmd.add_argument("--interval", type=int, default=900)
-    for name in ("list-bootstrap", "list-once"):
+    for name in ("list-bootstrap", "list-once", "list-watch"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--cdp", help="Loopback CDP endpoint for the already-open inbox")
+        if name == "list-watch":
+            cmd.add_argument("--interval", type=int, default=300, help="Seconds between completed scans (minimum 60)")
+            cmd.add_argument("--adaptive", action="store_true", help="Check every minute for five minutes after an unread signal; otherwise 7–10 minutes")
         cmd.add_argument(
             "--expected-account-name",
             default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
@@ -151,28 +155,40 @@ async def execute(args: argparse.Namespace) -> None:
                 raise ValueError("Active follow-up draft not found")
             print(json.dumps(result, ensure_ascii=False))
             return
-        if args.action in ("list-bootstrap", "list-once"):
+        if args.action in ("list-bootstrap", "list-once", "list-watch"):
             cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
             if not cdp_url:
                 raise ValueError("Set AVITO_CDP_URL or pass --cdp")
-            verify_configured_chrome_profile(
-                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
-                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY"),
-                cdp_url,
-            )
-            rows = await ConversationListReader(
-                cdp_url, expected_account_name=args.expected_account_name
-            ).read_rows()
-            result = store.observe_channels(rows, bootstrap=args.action == "list-bootstrap")
-            result["unread_candidates"] = sum(row.incoming_unread for row in rows)
-            LOGGER.info(
-                "channel_list_scan visible_rows=%d newly_observed_channels=%d "
-                "unread_activity_signals=%d unread_candidates=%d scope=visible_rows_only",
-                result["visible_rows"], result["newly_observed_channels"],
-                result["unread_activity_signals"], result["unread_candidates"],
-            )
-            print(json.dumps(result, ensure_ascii=False))
-            return
+            if args.action == "list-watch" and args.interval < 60:
+                raise ValueError("Watch interval must be >=60 seconds")
+            reader = ConversationListReader(cdp_url, expected_account_name=args.expected_account_name)
+            cadence = None
+            if args.action == "list-watch" and args.adaptive:
+                from .cadence import AdaptiveListCadence
+                cadence = AdaptiveListCadence()
+            while True:
+                scan_started = time.monotonic()
+                verify_configured_chrome_profile(
+                    os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                    os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY"),
+                    cdp_url,
+                )
+                rows = await reader.read_rows()
+                result = store.observe_channels(rows, bootstrap=args.action == "list-bootstrap")
+                result["unread_candidates"] = sum(row.incoming_unread for row in rows)
+                LOGGER.info(
+                    "channel_list_scan visible_rows=%d newly_observed_channels=%d "
+                    "unread_activity_signals=%d unread_candidates=%d scope=visible_rows_only",
+                    result["visible_rows"], result["newly_observed_channels"],
+                    result["unread_activity_signals"], result["unread_candidates"],
+                )
+                print(json.dumps(result, ensure_ascii=False), flush=True)
+                if args.action != "list-watch":
+                    return
+                delay = cadence.next_delay(new_signal=result["unread_activity_signals"] > 0) if cadence else args.interval
+                wait = max(1.0, delay - (time.monotonic() - scan_started))
+                LOGGER.info("next_list_scan_in_seconds=%.1f cycle_seconds=%d mode=%s", wait, delay, "adaptive" if cadence else "fixed")
+                await asyncio.sleep(wait)
         if args.action == "telegram-dry-run":
             from .notifications import telegram_dry_run
 
@@ -234,6 +250,8 @@ def main() -> None:
     )
     try:
         asyncio.run(execute(parser().parse_args()))
+    except KeyboardInterrupt:
+        print("avito-worker: stopped", file=sys.stderr)
     except (RuntimeError, ValueError, OSError) as exc:
         # Keep errors concise; never print stack traces with browser/session data.
         print(f"avito-worker: {exc}", file=sys.stderr)
