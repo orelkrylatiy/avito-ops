@@ -55,6 +55,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         plan = SalesEngine().plan_reply(listing, state)
         self.assertTrue(plan.allowed)
         self.assertEqual(plan.action, "coordinate_time")
+        self.assertEqual(plan.objective, "coordinate_time")
         self.assertEqual(plan.message_type, "scheduling")
         self.assertEqual(plan.context["offer"]["price_rub"], 987)
         self.assertEqual(
