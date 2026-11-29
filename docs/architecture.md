@@ -2,101 +2,152 @@
 
 ## Scope
 
-Read Avito inbox through a user-owned browser; normalize into stable events; store history locally; route new inbound messages for human review; later add Telegram notification and fact-grounded replies. Listing Harness remains an independent agent-assisted tool.
+Read Avito Messenger through the account owner's dedicated browser, store verified
+conversation events locally, route each dialog to an explicitly configured listing,
+and later prepare review-only replies. Listing Harness remains a separate assisted
+workflow.
+
+## Current execution paths
 
 ```text
-Dedicated Chrome profile (local Linux or VPS)
-          |
-  live adapter (TBD: DOM, socket observation)
-          |
-  explicit dialog-title routing (optional; may mark a chat read)
-          |
-  normalized Chat/Message records
-          |
-   SQLite inbox and review tasks
-          |
-  [future] policy/AI draft composer
-          |
-  [future] Telegram approval UI
-          |
-  [manual test only] allowlisted one-shot UI sender
-          |
-  [future] verified reply/follow-up sender
+Dedicated Chrome profile (owner-authenticated; CDP on loopback)
+       |
+       +--> list observer (implemented)
+       |       stable channel IDs + preview/read metadata
+       |       unread activity is only a candidate, not a message
+       |
+       +--> title route scanner (implemented; explicit opt-in)
+       |       opens a bounded set of dialogs to read ad titles
+       |       may mark dialogs read; does not read message bodies
+       |
+       +--> message reader (BLOCKED; fails closed)
+               current non-empty inbox is not ingested
+               missing proof: message ID, author, timestamp, full history
+                         |
+                  [future verified Chat/Message events]
+                         |
+                  SQLite inbox and review tasks
+                         |
+                  Sales Engine -> Humanizer
+                  [synthetic-only today; live path future]
+                         |
+                  [future] Telegram / human review
+                         |
+                  [future] approved production sender
 ```
 
-## Boundaries
+The current list observer and title route scanner are not a live message reader.
+`CDPReader.read_chats()` validates the expected account and inbox state but
+raises `ReconRequired` when the current non-empty UI cannot prove complete,
+stable message records. It must not be weakened to ingest partial snapshots.
+
+## Component boundaries
 
 | Component | Responsibility | Must never do |
 | --- | --- | --- |
-| Reader adapter | Read verified browser state and produce stable IDs/direction | Draft/send, store DB state, decide price |
-| Listing router | Resolve a visible dialog ad title to one enabled local listing profile | Guess on an unknown or ambiguous title; read buyer message bodies |
-| Core | Select new messages, route to review | Depend on CSS selectors |
+| Reader adapter | Read verified browser state and produce stable IDs, direction and order | Draft/send, store DB state, decide price |
+| Conversation-list observer | Record visible stable channel IDs and conservative preview signals | Invent message IDs/counts or treat unread as proof of a customer message |
+| Listing router | Resolve a visible dialog ad title to one configured listing profile | Guess on unknown/ambiguous titles; read buyer message bodies |
+| Core | Select newly observed verified messages and create review tasks | Depend on CSS selectors |
 | Store | Transactional ingestion, uniqueness, bootstrap flag, draft lifecycle and per-chat sales state | Parse Avito HTML |
 | Sales Engine (project-owned) | Own conversation state, sales stages, price/offer rules, next action, follow-up eligibility and dynamic prompt packet | Generate natural-language text, read browser DOM, send messages |
 | Humanizer adapter | Map a prepared SalesPlan to framework request types and invoke text generation | Decide price, discount, stage, booking, contact policy or follow-up eligibility |
+| Future fact-patch validator | Validate model-proposed, source-backed low-risk conversation facts | Trust free-form model output or update commercial/operational state |
 | Composer (future) | Connect verified messages + persisted state to review-only drafts | Bypass G2, confirm unverified slots, send automatically |
 | Test sender | Execute one manually typed, explicitly confirmed UI send to `AVITO_TEST_CHAT_ID` | Arbitrary chats, AI drafts, blind retries |
 | Production sender (future) | Execute one approved reply after fresh verified reader evidence | Unverified direction, stale drafts, blind retries |
 | Listing Harness | Prepare/edit/publish only after authorization | Messaging or changing ad spend |
 
-## Durable facts
+## Durable facts and current guarantees
 
-- `messages` has primary key `(chat_id, message_id)`.
-- `drafts` has unique `(chat_id, source_message_id)`.
-- Historical first snapshot is recorded by `bootstrap`, **not** turned into leads.
-- A task is created only when the latest verified observed chat message is **incoming and newly discovered**.
-- Current live task text is NULL and Humanizer is not connected to live chats. The manual `send-test` path accepts only owner-entered text for an allowlisted test chat; it cannot send generated lead replies.
-- Sales Engine and Humanizer have separate responsibilities. The project-owned Sales Engine produces a deterministic SalesPlan from approved listing data and trusted conversation state; the thin Humanizer adapter only maps that plan and the conversation to framework types and invokes generation. `chat-synthetic` exercises the boundary with MockProvider only; it is not connected to the live reader or sender.
-- `route-scan` uses exact listing names/aliases and persists title evidence per channel. A changed/missing/stale title is rechecked; unresolved or disabled listings stay in manual review.
-- `Store.ingest` writes transactionally.
-- A live DOM mismatch raises `ReconRequired` rather than returning `[]`.
+- `messages` has primary key `(chat_id, message_id)`; `drafts` has a unique
+  `(chat_id, source_message_id)` key.
+- Fixture ingestion exercises bootstrap, idempotency and inbound/outbound task
+  semantics. These guarantees do not prove that the live Avito reader can supply
+  the required message identities.
+- A task is created only when the latest verified observed chat message is
+  incoming and newly discovered.
+- The current live task text is not populated from the list observer. Humanizer
+  is not connected to live chats.
+- `route-scan` uses exact listing names/aliases and persists title evidence per
+  channel. Unknown, ambiguous, conflicting or disabled listings stay in manual
+  review. The scanner opens dialogs and may mark them read.
+- `Store.ingest` writes transactionally. A live DOM mismatch raises
+  `ReconRequired` rather than returning an empty list.
 - The CLI prints counts/IDs, not private message bodies.
-- The DB directory and file are private; existing shared directories are **rejected**, never chmodded. On Linux, an OS-backed lock prevents concurrent Worker processes using the same DB.
+- The DB directory/file are private. On POSIX, the Store already holds a
+  single-instance OS lock; every Worker command sharing that DB must respect it.
+- The manual test sender persists `sending/unknown` before one UI click and
+  never retries an uncertain attempt. This is not a production sender.
+- Systemd files are disabled templates for list-only observation. VPS deployment
+  has not been validated.
 
-## Known future design edges
-
-- Multiple new incoming messages in one poll become one review task for the last message of that chat. Preserve full chat history for drafting and avoid repeated notifications.
-- Message IDs can be missing in Avito DOM. The future adapter must derive stable IDs only from proven stable elements; identical texts and timestamps are a required test. Don't use chat order or text alone as the key.
-- Opening a chat may mark it read; don't use unread marker as the only indication of new messages.
-- Live browser errors/partial pagination require a distinguishable failure state, not "zero messages".
-- The manual test sender records durable `sending/unknown` before one click and never retries an uncertain attempt. A production sender still requires verified message identity/direction and fresh conversation evidence.
-- `watch` is a low-frequency loop; for a single-shot VPS timer use `once`. Implement single-instance process lock before production.
-- Remote Chrome MCP is an optional browser host/human handoff, not a business-logic dependency.
-
-See `docs/contracts.md` and `docs/recon-playbook.md`.
-
-
-
-
-
-## Sales decision and generation boundary (offline-only)
+## Sales decision, conversation state and generation
 
 `listing_config.py` loads approved listing facts, typed offer terms, voice
-preferences and the Markdown playbook selected by exact `playbook_id`.
+preferences and the Markdown Playbook selected by exact `playbook_id`.
 `sales_engine.py` owns `SalesRuntimeContext`, stage/action selection, price and
 trial rules, verified scheduling/contact constraints, refusal/opt-out handling,
 follow-up eligibility and the dynamic SalesPlan. It checks a narrow set of
 high-confidence latest-message signals (price/trial/scheduling questions,
 price objections, refusal and explicit opt-out); unknown intent falls back to
-the saved stage. This module has no Humanizer or browser dependency.
+the saved stage. It has no Humanizer or browser dependency.
 
-`store.py` persists the typed state per verified chat/listing. It invalidates
-state if the chat is ingested under another listing or its cached listing route
-changes. State is currently supplied explicitly; the live reader does not yet
-extract goal, level, price acceptance, refusal, contact or scheduling facts.
+`store.py` persists typed state per verified chat/listing. It invalidates state
+if the chat is ingested under another listing or its cached listing route changes.
+State is currently supplied explicitly; the live reader does not extract goal,
+level, price acceptance, refusal, contact or scheduling facts.
 
-`humanizer.py` is a thin adapter: it validates the message envelope, maps the
-SalesPlan into `CommunicationRequest`, maps the configured voice profile, and
-calls the text-generation framework. It does not choose the sales action or
-change commercial terms. The Worker owns verified ingestion, persistence,
-approval and future delivery.
+`humanizer.py` validates the message envelope, maps the SalesPlan into
+`CommunicationRequest`, maps the configured voice profile and invokes the
+text-generation framework. It does not choose the sales action or change
+commercial terms. The Worker owns verified ingestion, persistence, approval
+and future delivery.
 
-The pinned Humanizer Framework passes at most 8 conversation messages / 5,000
-characters to its provider and clips JSON context to 3,500 characters. A longer
+The pinned Humanizer Framework forwards at most the last 8 conversation
+messages / 5,000 characters and clips JSON context to 3,500 characters. A longer
 history supplied to the adapter is therefore not necessarily visible to the
 model. Critical historical facts must be preserved in project-owned state before
 live generation is enabled.
 
-`chat-synthetic` validates Sales Engine -> adapter -> prompt preparation with
-synthetic data and a local MockProvider only. It never reads live chats, calls an
-external model, or sends messages.
+### Planned conversation-fact extraction (not implemented)
+
+The default design is **one model call for a reply**, not a second LLM call
+solely to extract memory. Once G2 is accepted, the preferred G4 contract is a
+strict structured response containing both `reply` and an optional
+`facts_patch`. The patch must cite verified source message IDs and include a
+literal evidence quote that the Worker can check against the source message.
+
+Only explicitly stated, low-risk facts such as client goal, current level and
+preferred time may be candidates for automatic persistence after schema and
+provenance validation. The model must not set quoted/accepted price, counteroffer,
+availability, confirmed trial slot, timezone, contact-received, refusal,
+opt-out or do-not-contact state. Those remain under deterministic rules or
+human confirmation.
+
+This is a target contract, not current behavior. If the pinned provider/framework
+cannot guarantee the structured schema, reject the structured result and leave
+state unchanged; do not scrape arbitrary prose or silently add another model
+call. No live conversation text currently reaches Humanizer.
+
+## Known future design edges
+
+- Multiple new incoming messages in one poll become one review task for the last
+  message of that chat. Preserve verified history for drafting and avoid repeated
+  notifications.
+- Message IDs can be missing in Avito DOM. The future adapter must derive stable
+  IDs only from proven stable elements; identical texts and timestamps are a
+  required test. Never use chat order or text alone as the key.
+- Opening a chat may mark it read; do not use unread marker as the only indication
+  of new messages.
+- Live browser errors/partial pagination require a distinguishable failure state,
+  not "zero messages".
+- The existing POSIX database lock is implemented. Test crash/restart behavior;
+  do not implement a bypass or start overlapping Worker processes.
+- `watch` and `list-watch` are foreground loops. The existing Systemd
+  templates run only list metadata scans; they do not enable message processing.
+- Remote browser hosting is an optional infrastructure choice, not a
+  business-logic dependency.
+
+See `docs/contracts.md`, `docs/recon-playbook.md`,
+`docs/work-plan.md` and `docs/deployment.md`.

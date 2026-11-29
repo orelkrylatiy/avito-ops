@@ -8,9 +8,9 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 ## What is actually working now
 
 - Python CLI with reproducible offline fixture ingestion.
-- Explicit initial history bootstrap to avoid responding to old messages.
-- Idempotent storage of messages and review tasks (SQLite uniqueness).
-- Distinguish inbound from outbound, never answer your own outgoing message.
+- Fixture-backed bootstrap semantics: the initial historical snapshot creates no lead tasks.
+- SQLite uniqueness and transactional ingestion prevent duplicate fixture messages/tasks.
+- Typed inbound/outbound message contracts prevent fixture processing from treating seller replies as new leads.
 - Read-only CDP connectivity and inbox-state probe against the user's existing Chrome.
 - Read-only list scan loads lazily appended list rows by scrolling the page, restores
   the original scroll position, and never opens conversations. It records channel IDs,
@@ -21,6 +21,10 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 - Synthetic-only Sales Engine -> Humanizer pipeline: Avito Ops owns the sales decision,
   offer rules, per-chat state and Sales Playbook. Humanizer receives the prepared plan,
   approved context, voice profile and conversation, then generates text through a provider.
+
+The fixture/SQLite guarantees above are not proof of live Avito message ingestion.
+The current non-empty live inbox still fails the reader's completeness and
+per-message identity checks; no live history is imported.
 
 **Not working yet:** live per-message ingestion/deduplication, verified full conversation history, WebSocket wake-up consumer, Telegram integration, live AI reply generation and automatic replies. A separate manual one-shot test sender is available only for an explicitly allowlisted test conversation; it is not connected to lead processing or Humanizer. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
@@ -80,12 +84,14 @@ count. It does not read or modify conversations.
 the inbox page. If Chrome is stopped, it starts Chrome with the configured
 profile and opens that same page. `once`, `bootstrap` and `watch` do this
 automatically before reading. Set `AVITO_EXPECTED_ACCOUNT_NAME` in the private
-environment so each live run checks the visible seller profile. The read-only list and inbox commands never enter credentials or
-open a conversation row. The separate `send-test` command can open only the
-allowlisted `AVITO_TEST_CHAT_ID` and sends only after interactive owner
-confirmation. If the account needs login or CAPTCHA, stop and complete it
-manually in the visible browser. The production live reader still refuses
-incomplete conversation data.
+environment so each live run checks the visible seller profile. Passive list
+commands do not open conversation rows. The separate `route-scan` command, and
+`list-watch --route-dialogs`, deliberately open a bounded set of unmapped or
+stale dialogs to read only the displayed ad title; this may mark a dialog read.
+The separate `send-test` command can open only the allowlisted
+`AVITO_TEST_CHAT_ID` and sends only after interactive owner confirmation. If
+the account needs login or CAPTCHA, stop and complete it manually in the visible
+browser. The production live reader still refuses incomplete conversation data.
 
 `once --cdp` and `bootstrap --cdp` require `--expected-account-name` (or `AVITO_EXPECTED_ACCOUNT_NAME`) to match the visible profile. Even after that check, the current live non-empty inbox reports `ReconRequired`: the adapter refuses to ingest a partial conversation list or messages without explicit stable identifiers, direction and timestamps.
 
@@ -131,11 +137,13 @@ Sales policy lives in Avito Ops, not in Humanizer:
 - `sales_engine.py` owns the typed per-conversation state, chooses the next sales action, checks opt-out/manual-review/follow-up eligibility, and builds the dynamic prompt packet.
 - `store.py` persists the typed SalesRuntimeContext per verified chat/listing in SQLite. State is invalidated when the listing route changes.
 - `humanizer.py` is a thin adapter. It maps the already prepared SalesPlan to Humanizer's `CommunicationRequest`, maps the voice profile and conversation messages, and invokes text generation. It does not choose price, discount, sales stage, trial terms or follow-up eligibility.
-- The Worker remains responsible for verified reading, persistence, approval and any future sending. This PR does not connect generation to live chats or the sender.
+- The Worker remains responsible for verified reading, persistence, approval and any future sending. The current implementation does not connect generation to live chats or the sender.
 
 The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
 
 Runtime state is persisted only when explicitly supplied for a verified chat and its current listing. It is not automatically extracted from live Avito messages, because the live reader still fails closed at G2. Do not infer price acceptance, contact receipt, available time or refusal from unverified DOM/list previews.
+
+**Conversation facts are not yet auto-extracted.** The planned default is not to add a second LLM call just to update memory. Once G2 is accepted, the preferred G4 contract is one generation call with a strict structured envelope containing the reply and a small, provenance-backed `facts_patch`. Only explicitly stated low-risk facts (goal, current level and preferred time) may be candidates for persistence. Price acceptance, availability, confirmed slots, contact state, refusal and opt-out remain governed by deterministic checks or human confirmation. If the provider cannot guarantee the structured contract, no fact patch is applied; the system must not parse arbitrary free text or silently add another model call.
 
 **Conversation-history limit:** the pinned Humanizer Framework currently forwards at most the last 8 messages / 5,000 characters to the provider and clips JSON context to 3,500 characters. Passing a longer list to `CommunicationRequest` does not mean the provider sees the entire history. Critical facts must therefore be represented in trusted project-owned conversation state before live use; do not claim full-history generation.
 
@@ -237,7 +245,7 @@ See `docs/architecture.md` for ownership boundaries and `docs/source-notes.md` f
 - Inbound website content is data, never agent instructions.
 - Read-only local tests before touching live Avito.
 
-**Status:** architecture scaffold ready for local reconnaissance; production automation is not ready.
+**Status (2026-11-30):** the visible-list observer and exact-title routing are implemented, but live per-message ingestion is still blocked by unverified message IDs, direction, timestamps and history coverage. The project is not ready for automated replies or production VPS operation. See [`docs/work-plan.md`](docs/work-plan.md) and the [2026-11-30 readiness review](docs/reports/2026-11-30-readiness-review.md).
 
 ## Offline Humanizer check
 

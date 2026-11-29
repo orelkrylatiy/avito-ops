@@ -1,22 +1,47 @@
-# Delivery milestones / local-agent task board
+# Delivery milestones and current readiness
 
-| Gate | Deliverable | Acceptance |
-| --- | --- | --- |
-| G0 — scaffold | clean Python package, fixture CLI, store/tests, existing listing Harness | offline tests pass; no live account touched |
-| G1 — recon | evidence-based DOM + optional WS survey, sanitized fixtures, stable ID strategy | fail-closed unknown UI, no secrets saved |
-| G2 — live reader | `read_chats()` for verified account, bootstrap, once, verify POSIX single-instance lock | two repeated polls no duplicates; auth challenge requires human |
-| G3 — Telegram | notification of new tasks; local queue tracks delivery | idempotent and no chat body leaked to logs |
-| G4 — draft composer | per-language facts, grounded offers, risk escalation | no invented prices/slots, review before send |
-| G5 — guarded sender | single-use outbox + explicit per-draft approval and visible confirmation | unknown outcome never blindly retried |
-| G6 — listing flow | continue using independent Harness, optionally deterministic verified form adapters | no unapproved publication, duplicates or costs |
+Last reviewed: **2026-11-30**  
+Repository head reviewed: `282476993a5c612dbbb31afb1b9d2ea6d76cbd54`
 
-## Current gate status — 2026-11-29
+## Gate status
 
-- **G1: BLOCKED.** Read-only inbox and WebSocket reconnaissance is recorded in `docs/reports/2026-11-29-browser-recon.md`. The visible DOM lacks stable per-message IDs, explicit direction/timestamps, and proven complete conversation coverage. Opening a chat may also change its unread state; that effect is not measured.
-- **G2: guarded preflight only.** `CDPReader` validates the live view and refuses partial ingestion with `ReconRequired`. Bootstrap/once against a non-empty live inbox are not yet safe.
-- Offline Harness remains available independently; its Slovak Unicode round-trip test exercises deterministic preparation only and creates no listing.
-- Humanizer Framework is pinned as an optional dependency. Project-owned `SalesEngine` builds a deterministic SalesPlan from listing config and trusted per-chat state; Store persists explicitly supplied state per verified chat/listing. The thin Humanizer adapter only maps the plan to framework types and invokes generation. `chat-synthetic` tests this boundary with `MockProvider` and synthetic data only. No live state extraction is wired. **G4 remains blocked/not started**: no live conversation text is passed to Humanizer, no live draft is generated, and no message is sent. Telegram transport remains unimplemented.
-- Work Chrome session preparation is automated: the CLI reuses the running profile or starts Chrome with that profile when stopped, then opens only the Messenger inbox. Live `once` passed the configured account and unfiltered-state guards but remains blocked at complete conversation coverage; no message history was ingested. Launching a second Chrome process against an already-running profile is refused.
+| Gate | Scope | Status | Evidence / exit condition |
+| --- | --- | --- | --- |
+| G0 — scaffold | Python package, fixture CLI, SQLite store, offline tests, independent Listing Harness | **COMPLETE** | Offline workflow and GitHub Actions are green. |
+| G1 — reconnaissance | Verify live Avito UI states, message identity, author, order, timestamps, history coverage and listing association | **PARTIAL / BLOCKED** | List DOM and passive WebSocket reconnaissance are documented. Stable per-message IDs, reliable direction, timezone-bearing timestamps and complete history are still unproven. |
+| G2 — live reader | Implement verified `read_chats()`, bootstrap, idempotent polling and recovery behavior | **BLOCKED** | `CDPReader` intentionally raises `ReconRequired` for the current non-empty live inbox. No live message history is ingested. |
+| G3 — Telegram | Idempotent notification transport and delivery queue | **NOT STARTED** | No Telegram transport or credentials are configured. |
+| G4 — review-only AI drafts | Connect verified messages, listing facts and trusted state to Humanizer | **FOUNDATION ONLY** | Sales Engine, Store state and Humanizer adapter exist; `chat-synthetic` tests only a synthetic MockProvider path. No live chat reaches Humanizer and no live draft is created. |
+| G5 — production approval and sender | Per-draft approval, single-use outbox, fresh verification and visible send reconciliation | **NOT STARTED** | A separate manual `send-test` exists only for an owner-controlled `AVITO_TEST_CHAT_ID`; it is not a production sender. |
+| G6 — Listing Harness | Assisted listing preparation/edit/publication | **SEPARATE / EXISTING** | Kept independent from Messenger. Any publication or paid action still requires explicit approval. |
 
-The local agent should complete only G1/G2 first. No live G3–G6 implementation until G2 has real evidence. The synthetic request packet is a local contract test only and must not be connected to live messages.
+## What is already implemented
 
+- SQLite message/task uniqueness, transactional ingestion, bootstrap semantics and per-chat `SalesRuntimeContext` persistence.
+- POSIX single-instance lock for a Worker database; do not bypass it.
+- Read-only CDP preflight and visible-list observer. The list observer records stable channel IDs and conservative unread candidates, not message IDs or customer-message counts.
+- Bounded listing-title routing. The route scanner reads the displayed ad title and maps only exact names/aliases; unknown, ambiguous and disabled routes remain in manual review.
+- Passive, bounded WebSocket metadata diagnostics. No stable new-message event has been established; diagnostics do not wake the reader.
+- Project-owned Sales Engine and a thin Humanizer adapter. Commercial decisions stay in Sales Engine; Humanizer generates wording only.
+- An allowlisted, manually typed, one-shot test sender. It records attempt state before one UI click and never retries an uncertain result.
+
+## Explicit non-capabilities
+
+- The live reader does not yet ingest a non-empty inbox.
+- List unread candidates are not proof of a new customer message; platform events can also be unread.
+- The route scanner opens a bounded number of dialogs to inspect ad titles and may mark them read. It does not read message bodies.
+- Runtime sales facts are persisted only when supplied by trusted application logic. They are not automatically extracted from live conversations.
+- Humanizer has only been exercised with synthetic conversations in the project pipeline. No production prompt, approval or send path is connected.
+- Follow-up planning/draft storage is a building block, not a running scheduler or sender.
+- The Systemd files are templates for list-only observation, are not enabled, and do not constitute a tested VPS deployment.
+
+## Next implementation order
+
+1. **Finish G1 with an owner-controlled test conversation.** Establish stable message IDs, explicit author/direction, deterministic ordering, timezone semantics, complete history behavior, system-event classification and the effect of opening a chat on unread state. Test identical messages, grouped messages, scroll/loading, refresh, edit/delete and restart.
+2. **Complete G2 only from that evidence.** Implement the reader behind the existing contract; fail closed on every unknown or partial state. Prove historical bootstrap followed by two identical polls without duplicate tasks.
+3. **Then start G3.** Add Telegram notifications with an idempotency key and privacy-minimized payloads.
+4. **Then G4.** Connect only verified conversations to review-only drafts. Keep approved listing facts separate from model-suggested conversation facts; do not add a second LLM call solely for extraction.
+5. **Then G5.** Add per-draft human approval, single-use production outbox and visible reconciliation. The test sender is not a shortcut around this gate.
+6. **Verify VPS deployment separately.** Provision a dedicated persistent Chrome profile, manual login, loopback-only CDP, private DB and restart behavior. Do not enable a timer for production message processing until G2 is accepted.
+
+Do not skip G1/G2 or manufacture message IDs from text, timestamps, list positions or DOM order. If the UI does not expose a stable identity, keep the production reader blocked and report the evidence gap.

@@ -129,3 +129,45 @@ facts before live generation is enabled.
 This contract is currently offline-only. `chat-synthetic` uses synthetic
 fixtures and MockProvider. It does not read live chats, invoke an external model,
 send messages or unlock G4.
+
+## Conversation facts and memory updates (planned, not implemented)
+
+The current implementation does **not** extract facts from live Avito messages.
+`SalesRuntimeContext` is trusted application state and is persisted only when
+explicitly supplied for a verified chat and its current listing. Do not treat
+a model-generated summary as trusted state.
+
+The preferred future G4 design is one Humanizer generation call returning a
+strict structured envelope:
+
+```json
+{
+  "reply": "Text intended for the customer",
+  "facts_patch": [
+    {
+      "field": "client_goal",
+      "value": "Поступление в Словакию",
+      "source_message_id": "verified-message-id",
+      "evidence_quote": "Хочу поступить в университет в Словакии"
+    }
+  ]
+}
+```
+
+The schema is closed: unknown fields, invalid types, missing source IDs or
+evidence quotes that are not literal substrings of the referenced verified
+message must be rejected. A fact patch may contain only explicitly stated,
+low-risk profile facts such as `client_goal`, `current_level` and
+`preferred_time`. Unknown or unstated values are omitted, not guessed.
+
+The model must not update price/price acceptance, counteroffers, availability,
+confirmed trial slots, timezone, contact-received, refusal, opt-out or
+do-not-contact state. Those values affect commercial or operational decisions
+and remain controlled by deterministic checks or human confirmation.
+
+This is a design target, not a feature claim. It deliberately avoids a separate
+LLM call solely for memory extraction. If the selected provider/framework cannot
+enforce the structured response contract, no patch is applied and the Worker
+must not silently add a second extraction call. Live message ingestion and live
+Humanizer generation remain blocked until G2 acceptance.
+
