@@ -179,6 +179,8 @@ async def execute(args: argparse.Namespace) -> None:
                 )
                 print(json.dumps(result, ensure_ascii=False))
                 return
+            if not sys.stdin.isatty():
+                raise HumanRequired("send-test requires an interactive terminal; piped input is not accepted.")
             body = input("Enter the exact test message to send: ")
             print("Review the exact text above in this terminal. This will send once to the allowlisted test chat.")
             confirmation = input(f"Type SEND {args.chat_id} to confirm: ")
