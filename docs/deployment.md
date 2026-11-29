@@ -57,14 +57,52 @@ message text, cookies, OTPs, tokens or screenshots.
 
 At minimum configure:
 
-- `AVITO_DB_PATH`: private database path outside the repository.
-- `AVITO_CDP_URL`: loopback endpoint, for example
-  `http://127.0.0.1:9222`.
-- `AVITO_CHROME_USER_DATA_DIR` and
-  `AVITO_CHROME_PROFILE_DIRECTORY`: the profile used by the running Chrome.
-- `AVITO_EXPECTED_ACCOUNT_NAME`: exact visible seller/profile name.
-- `AVITO_TEST_CHAT_ID`: leave empty unless preparing a separate,
-  owner-controlled manual test-send experiment.
+- AVITO_DB_PATH: private database path outside the repository.
+- AVITO_CDP_URL: loopback endpoint, for example http://127.0.0.1:9222.
+- AVITO_CHROME_USER_DATA_DIR and AVITO_CHROME_PROFILE_DIRECTORY: the profile
+  used by the running Chrome.
+- AVITO_EXPECTED_ACCOUNT_NAME: exact visible seller/profile name.
+- AVITO_LISTING_CONFIG_PATH: private listing-to-persona route manifest.
+- AVITO_PERSONA_DIR: private directory containing one JSON file per persona.
+- AVITO_SALES_PLAYBOOK_PATH: private shared sales strategy file.
+- AVITO_TEST_CHAT_ID: leave empty unless preparing a separate owner-controlled
+  manual test-send experiment.
+
+### Private sales configuration
+
+Create the ignored local configuration from sanitized templates:
+
+~~~bash
+mkdir -p .avito-local/personas
+cp docs/examples/listings.example.json .avito-local/listings.json
+cp docs/examples/persona.example.json .avito-local/personas/example-tutor.json
+cp docs/examples/sales-playbook.example.md .avito-local/sales-playbook.md
+~~~
+
+Fill the placeholders locally and keep the sample listing disabled until its
+ID, title and persona facts are verified. The listing manifest contains only
+Avito IDs, visible titles/aliases, persona IDs, enabled flags and timezones.
+The persona JSON contains approved facts, offer, positioning, voice and
+follow-up settings. The shared playbook contains the common sales strategy.
+Customer-specific progress stays in SQLite.
+
+For another Avito account, use a separate listing manifest and persona
+directory, then point AVITO_LISTING_CONFIG_PATH and AVITO_PERSONA_DIR at them.
+AVITO_SALES_PLAYBOOK_PATH can remain shared. Never put real names, prices,
+contact handles, tutor biographies, sales copy, customer messages or account
+IDs in tracked files, tests, screenshots or pull requests. The whole
+.avito-local/ directory is excluded by Git.
+
+If upgrading an older inline schema_version 1 config that contains playbook_id,
+migrate it before starting the Worker: create the route-only schema_version 2
+manifest, move approved facts/offer/voice/positioning into the matching persona
+JSON, and put the shared strategy in sales-playbook.md. The old repository
+playbook lookup is intentionally no longer supported.
+
+When deploying to a VPS, transfer the private config files separately through
+an authenticated file-transfer channel and restrict their filesystem
+permissions. Do not rely on Git to move them, and do not bundle browser
+credentials or the Chrome profile with persona files.
 
 The list commands require the configured Chrome process and CDP endpoint to be
 available; they do not start Chrome. `open-messenger` can start Chrome with

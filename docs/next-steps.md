@@ -84,6 +84,17 @@ bootstrap и два одинаковых read-only poll: исторически�
 
 ## После G2
 
+Перед подключением G4 один раз заполнить приватную конфигурацию:
+- общий sales-playbook в .avito-local/sales-playbook.md;
+- маршруты объявлений в .avito-local/listings.json (только ID, заголовок,
+  aliases и persona_id);
+- отдельный файл на каждую персону в .avito-local/personas/<persona_id>.json
+  (подтверждённые факты, offer, позиционирование, voice и настройки follow-up).
+Проверить, что файлы исключены Git и что каждое объявление однозначно связано
+с нужной персоной. Примеры в docs/examples содержат только placeholders.
+Не переносить реальные данные преподавателей или коммерческие тексты в код,
+fixtures, docs или PR.
+
 1. **G3 — Telegram.** Добавить transport с idempotency key, ограниченным
    payload и логированием без текста сообщений.
 2. **G4 — review-only drafts.** Подключить только verified history, точный

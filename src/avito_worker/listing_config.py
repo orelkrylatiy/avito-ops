@@ -1,7 +1,8 @@
-"""Strict, local listing routing and approved persona context."""
+"""Load private listing routes and external persona profiles."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -12,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 @dataclass(frozen=True)
 class Offer:
-    """Explicit, approved commercial facts for one listing."""
+    """Explicit, approved commercial facts for one persona."""
 
     price_rub: int | None = None
     price_unit: str | None = None
@@ -29,6 +30,8 @@ class Offer:
 
 @dataclass(frozen=True)
 class Listing:
+    """Resolved listing route combined with its external persona profile."""
+
     id: str
     name: str
     language: str
@@ -37,7 +40,6 @@ class Listing:
     timezone: str
     domain: str = "tutoring"
     aliases: tuple[str, ...] = ()
-    playbook_id: str = ""
     playbook: str = ""
     facts: dict = field(default_factory=dict)
     business_rules: tuple[str, ...] = ()
@@ -52,6 +54,8 @@ class Listing:
     voice_description: str = ""
     voice_prefer: tuple[str, ...] = ()
     voice_avoid: tuple[str, ...] = ()
+    persona_id: str = ""
+    persona_instructions: str = ""
 
 
 def _optional_text(value, field_name: str) -> str | None:
@@ -68,6 +72,14 @@ def _optional_positive_int(value, field_name: str) -> int | None:
     if type(value) is not int or value <= 0:
         raise ValueError(f"invalid {field_name}")
     return value
+
+
+def _string_list(value, field_name: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item.strip() for item in value
+    ):
+        raise ValueError(f"invalid {field_name}")
+    return tuple(item.strip() for item in value)
 
 
 def _parse_offer(raw, facts: dict) -> Offer:
@@ -147,25 +159,169 @@ def _parse_voice(raw) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     description = raw.get("description", "")
     if not isinstance(description, str):
         raise ValueError("invalid voice description")
-    prefer = raw.get("prefer", [])
-    avoid = raw.get("avoid", [])
-    if any(
-        not isinstance(items, list)
-        or any(not isinstance(item, str) or not item.strip() for item in items)
-        for items in (prefer, avoid)
+    prefer = _string_list(raw.get("prefer", []), "voice preferences")
+    avoid = _string_list(raw.get("avoid", []), "voice preferences")
+    return description.strip(), prefer, avoid
+
+
+def _parse_automation(raw) -> tuple[bool, int, bool, time, time, str]:
+    if not isinstance(raw, dict) or set(raw) - {"follow_up"}:
+        raise ValueError("invalid automation settings")
+    follow = raw.get("follow_up", {})
+    if not isinstance(follow, dict) or set(follow) - {
+        "enabled", "delay_minutes", "max_attempts", "quiet_hours"
+    }:
+        raise ValueError("invalid follow-up settings")
+    enabled = follow.get("enabled", False)
+    delay = follow.get("delay_minutes", 10)
+    if type(enabled) is not bool or type(delay) is not int or delay < 0:
+        raise ValueError("invalid follow-up settings")
+    if type(follow.get("max_attempts", 1)) is not int or follow.get("max_attempts", 1) != 1:
+        raise ValueError("only one follow-up attempt is currently supported")
+    quiet = follow.get("quiet_hours", {})
+    if not isinstance(quiet, dict) or set(quiet) - {"enabled", "start", "end", "timezone"}:
+        raise ValueError("invalid quiet hours")
+    quiet_enabled = quiet.get("enabled", True)
+    if type(quiet_enabled) is not bool:
+        raise ValueError("invalid quiet hours")
+    try:
+        quiet_start = time.fromisoformat(quiet.get("start", "22:00"))
+        quiet_end = time.fromisoformat(quiet.get("end", "09:00"))
+        quiet_timezone = quiet.get("timezone", "Europe/Moscow")
+        ZoneInfo(quiet_timezone)
+    except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValueError("invalid quiet hours") from exc
+    if quiet_start.tzinfo or quiet_end.tzinfo or quiet_start == quiet_end:
+        raise ValueError("invalid quiet hours")
+    return enabled, delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone
+
+
+def _load_shared_playbook(path: str | Path | None) -> str:
+    configured = path or os.environ.get(
+        "AVITO_SALES_PLAYBOOK_PATH", ".avito-local/sales-playbook.md"
+    )
+    playbook_path = Path(configured)
+    try:
+        return playbook_path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
+def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
+                   route: dict, shared_playbook: str) -> Listing:
+    allowed = {
+        "schema_version", "id", "language", "humanizer_profile", "domain",
+        "facts", "offer", "business_rules", "persona_instructions", "voice",
+        "voice_examples", "automation",
+    }
+    if (
+        not isinstance(raw, dict)
+        or raw.get("schema_version") != 1
+        or set(raw) - allowed
+        or raw.get("id") != expected_id
     ):
-        raise ValueError("invalid voice preferences")
-    return description.strip(), tuple(x.strip() for x in prefer), tuple(x.strip() for x in avoid)
+        raise ValueError(f"invalid persona profile: {expected_id}")
+    for key in ("language", "humanizer_profile"):
+        if not isinstance(raw.get(key), str) or not raw[key].strip():
+            raise ValueError(f"invalid persona {key}: {expected_id}")
+    domain = raw.get("domain", "tutoring")
+    facts = raw.get("facts", {})
+    if not isinstance(domain, str) or not domain.strip() or not isinstance(facts, dict):
+        raise ValueError(f"invalid persona facts: {expected_id}")
+    rules = _string_list(raw.get("business_rules", []), "persona business_rules")
+    examples = _string_list(raw.get("voice_examples", []), "persona voice_examples")
+    instructions = raw.get("persona_instructions", "")
+    if not isinstance(instructions, str):
+        raise ValueError(f"invalid persona instructions: {expected_id}")
+    voice_description, voice_prefer, voice_avoid = _parse_voice(raw.get("voice", {}))
+    offer = _parse_offer(raw.get("offer", {}), facts)
+    follow_enabled, follow_delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
+        _parse_automation(raw.get("automation", {}))
+    )
+    return Listing(
+        id=route["id"],
+        name=route["name"],
+        language=raw["language"].strip(),
+        humanizer_profile=raw["humanizer_profile"].strip(),
+        enabled=route["enabled"],
+        timezone=timezone,
+        domain=domain.strip(),
+        aliases=tuple(route.get("aliases", [])),
+        playbook=shared_playbook,
+        facts=facts,
+        business_rules=rules,
+        voice_examples=examples,
+        follow_up_enabled=follow_enabled,
+        follow_up_delay_minutes=follow_delay,
+        quiet_hours_enabled=quiet_enabled,
+        quiet_hours_start=quiet_start,
+        quiet_hours_end=quiet_end,
+        quiet_hours_timezone=quiet_timezone,
+        offer=offer,
+        voice_description=voice_description,
+        voice_prefer=voice_prefer,
+        voice_avoid=voice_avoid,
+        persona_id=expected_id,
+        persona_instructions=instructions.strip(),
+    )
 
 
-def load_listings(path: str | Path) -> dict[str, Listing]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("listings"), list):
+def _load_v2(data: dict, config_path: Path, *, persona_dir: str | Path | None,
+             shared_playbook: str) -> dict[str, Listing]:
+    if set(data) != {"schema_version", "listings"} or not isinstance(data["listings"], list):
+        raise ValueError("invalid listing routing configuration")
+    configured_persona_dir = persona_dir or os.environ.get("AVITO_PERSONA_DIR")
+    directory = Path(configured_persona_dir) if configured_persona_dir else config_path.parent / "personas"
+    result: dict[str, Listing] = {}
+    allowed_route_fields = {"id", "name", "aliases", "persona_id", "enabled", "timezone"}
+    for route in data["listings"]:
+        if not isinstance(route, dict) or set(route) - allowed_route_fields:
+            raise ValueError("invalid listing route fields")
+        required = ("id", "name", "persona_id", "timezone")
+        if any(not isinstance(route.get(key), str) or not route[key].strip() for key in required):
+            raise ValueError("invalid listing route")
+        if type(route.get("enabled")) is not bool:
+            raise ValueError("invalid listing enabled flag")
+        aliases = route.get("aliases", [])
+        if not isinstance(aliases, list) or any(not isinstance(x, str) or not x.strip() for x in aliases):
+            raise ValueError("invalid listing title aliases")
+        persona_id = route["persona_id"].strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", persona_id):
+            raise ValueError("invalid persona ID")
+        try:
+            ZoneInfo(route["timezone"])
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError("invalid listing timezone") from exc
+        persona_path = directory / f"{persona_id}.json"
+        try:
+            persona = json.loads(persona_path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise ValueError(f"persona profile not found: {persona_path}") from exc
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid persona JSON: {persona_path}") from exc
+        listing = _parse_persona(
+            persona, persona_id, timezone=route["timezone"], route=route,
+            shared_playbook=shared_playbook,
+        )
+        if listing.id in result:
+            raise ValueError("duplicate listing ID")
+        result[listing.id] = listing
+    return result
+
+
+def _load_legacy_v1(data: dict, *, shared_playbook: str) -> dict[str, Listing]:
+    """Read old private inline configs during migration; never load repo playbooks."""
+    if not isinstance(data.get("listings"), list):
         raise ValueError("invalid listing configuration schema")
-    result = {}
+    result: dict[str, Listing] = {}
     for item in data["listings"]:
         if not isinstance(item, dict):
             raise ValueError("invalid listing")
+        if item.get("playbook_id"):
+            raise ValueError(
+                "playbook_id is no longer loaded from the repository; migrate to "
+                "schema_version 2 with a private persona file"
+            )
         fields = ("id", "name", "language", "humanizer_profile", "timezone")
         if any(not isinstance(item.get(k), str) or not item[k].strip() for k in fields) or type(item.get("enabled")) is not bool:
             raise ValueError("invalid listing fields")
@@ -174,59 +330,74 @@ def load_listings(path: str | Path) -> dict[str, Listing]:
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError("invalid listing timezone") from exc
         facts = item.get("facts", {})
-        rules = item.get("business_rules", [])
-        examples = item.get("voice_examples", [])
+        rules = _string_list(item.get("business_rules", []), "business_rules")
+        examples = _string_list(item.get("voice_examples", []), "voice_examples")
         aliases = item.get("aliases", [])
-        offer = _parse_offer(item.get("offer", {}), facts) if isinstance(facts, dict) else None
-        voice_description, voice_prefer, voice_avoid = _parse_voice(item.get("voice", {}))
-        playbook_id = item.get("playbook_id", "")
-        domain = item.get("domain", "tutoring")
-        automation = item.get("automation", {})
-        if not isinstance(facts, dict) or not isinstance(domain, str) or not domain.strip() or not isinstance(automation, dict):
-            raise ValueError("invalid persona context")
-        if any(not isinstance(x, list) or any(not isinstance(s, str) or not s.strip() for s in x) for x in (rules, examples)):
-            raise ValueError("invalid persona rules or examples")
+        if not isinstance(facts, dict):
+            raise ValueError("invalid persona facts")
         if not isinstance(aliases, list) or any(not isinstance(x, str) or not x.strip() for x in aliases):
             raise ValueError("invalid listing title aliases")
-        if not isinstance(playbook_id, str) or (playbook_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", playbook_id)):
-            raise ValueError("invalid playbook ID")
-        playbook = ""
-        if playbook_id:
-            path = Path(__file__).resolve().parents[2] / "docs" / "playbooks" / f"{playbook_id}.md"
-            try:
-                playbook = path.read_text(encoding="utf-8")
-            except OSError as exc:
-                raise ValueError("configured playbook was not found") from exc
-        follow = automation.get("follow_up", {})
-        if not isinstance(follow, dict) or type(follow.get("enabled", False)) is not bool or type(follow.get("delay_minutes", 10)) is not int or follow.get("delay_minutes", 10) < 0:
-            raise ValueError("invalid follow-up settings")
-        if type(follow.get("max_attempts", 1)) is not int or follow.get("max_attempts", 1) != 1:
-            raise ValueError("only one follow-up attempt is currently supported")
-        quiet = follow.get("quiet_hours", {})
-        if not isinstance(quiet, dict) or type(quiet.get("enabled", True)) is not bool:
-            raise ValueError("invalid quiet hours")
-        try:
-            quiet_start = time.fromisoformat(quiet.get("start", "22:00"))
-            quiet_end = time.fromisoformat(quiet.get("end", "09:00"))
-            quiet_timezone = quiet.get("timezone", "Europe/Moscow")
-            ZoneInfo(quiet_timezone)
-        except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
-            raise ValueError("invalid quiet hours") from exc
-        if quiet_start.tzinfo or quiet_end.tzinfo or quiet_start == quiet_end:
-            raise ValueError("invalid quiet hours")
-        listing = Listing(**{k: item[k] for k in (*fields, "enabled")}, domain=domain,
-                          aliases=tuple(aliases),
-                          playbook_id=playbook_id, playbook=playbook,
-                          facts=facts, business_rules=tuple(rules), voice_examples=tuple(examples),
-                          offer=offer, voice_description=voice_description,
-                          voice_prefer=voice_prefer, voice_avoid=voice_avoid,
-                          follow_up_enabled=follow.get("enabled", False), follow_up_delay_minutes=follow.get("delay_minutes", 10),
-                          quiet_hours_enabled=quiet.get("enabled", True), quiet_hours_start=quiet_start,
-                          quiet_hours_end=quiet_end, quiet_hours_timezone=quiet_timezone)
+        domain = item.get("domain", "tutoring")
+        instructions = item.get("persona_instructions", "")
+        if not isinstance(domain, str) or not domain.strip() or not isinstance(instructions, str):
+            raise ValueError("invalid persona context")
+        voice_description, voice_prefer, voice_avoid = _parse_voice(item.get("voice", {}))
+        offer = _parse_offer(item.get("offer", {}), facts)
+        follow_enabled, follow_delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
+            _parse_automation(item.get("automation", {}))
+        )
+        listing = Listing(
+            **{key: item[key] for key in fields[:5]},
+            enabled=item["enabled"],
+            domain=domain,
+            aliases=tuple(aliases),
+            playbook=shared_playbook,
+            facts=facts,
+            business_rules=rules,
+            voice_examples=examples,
+            offer=offer,
+            voice_description=voice_description,
+            voice_prefer=voice_prefer,
+            voice_avoid=voice_avoid,
+            persona_id=item.get("persona_id", item["humanizer_profile"]),
+            persona_instructions=instructions.strip(),
+            follow_up_enabled=follow_enabled,
+            follow_up_delay_minutes=follow_delay,
+            quiet_hours_enabled=quiet_enabled,
+            quiet_hours_start=quiet_start,
+            quiet_hours_end=quiet_end,
+            quiet_hours_timezone=quiet_timezone,
+        )
         if listing.id in result:
             raise ValueError("duplicate listing ID")
         result[listing.id] = listing
     return result
+
+
+def load_listings(
+    path: str | Path,
+    *,
+    persona_dir: str | Path | None = None,
+    sales_playbook_path: str | Path | None = None,
+) -> dict[str, Listing]:
+    """Load listing routes and private persona data; code contains no account facts."""
+    config_path = Path(path)
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid listing configuration JSON: {config_path}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("invalid listing configuration schema")
+    shared_playbook = _load_shared_playbook(sales_playbook_path)
+    version = data.get("schema_version")
+    if version == 2:
+        return _load_v2(
+            data, config_path, persona_dir=persona_dir,
+            shared_playbook=shared_playbook,
+        )
+    if version == 1:
+        return _load_legacy_v1(data, shared_playbook=shared_playbook)
+    raise ValueError("unsupported listing configuration schema_version")
 
 
 def route_listing(listings: dict[str, Listing], listing_id: str | None) -> Listing | None:

@@ -7,14 +7,13 @@
     "enabled": true,
     "timezone": "Europe/Moscow",
     "domain": "tutoring",
-    "playbook_id": "slovak-conversations",
     "facts": {
-      "teacher": "Илья (синтетический пример)",
-      "country": "Словакия",
-      "years_in_slovakia": 10
+      "teacher": "Синтетический преподаватель",
+      "country": "Тестовая страна",
+      "years_in_example_country": 1
     },
     "offer": {
-      "price_rub": 2200,
+      "price_rub": 1234,
       "price_unit": null,
       "price_policy": "on_request",
       "counteroffer_price_rub": null,
@@ -53,5 +52,5 @@
   "conversation": [
     {"role": "user", "content": "Сколько стоит и есть ли бесплатное пробное занятие?"}
   ],
-  "mock_output": "Стоимость 2200 ₽. Первое пробное занятие бесплатное."
+  "mock_output": "Стоимость 1234 ₽. Первое пробное занятие бесплатное."
 }

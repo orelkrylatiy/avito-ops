@@ -3,7 +3,7 @@
 Small, local-first project for the owner of an Avito account. **No Avito Developer API, no React app, no FastAPI backend.** Two deliberately separate workflows:
 
 1. **Messenger Worker (primary):** read-only conversation-list observations by stable channel ID, plus a separate message ingestion pipeline that remains fail-closed until Avito exposes stable message IDs, direction, timestamps and complete coverage.
-2. **Listing Harness (secondary):** preserved Node helper, manifest, ledger and Playwright CLI instructions for preparation and carefully authorized publication/editing. It never silently pays or promotes.
+2. **Listing Harness (on demand, separate):** the Node helper, manifest, ledger and Playwright CLI for preparing or editing an ad. Use it only when the owner explicitly asks for a listing task. It is not part of Messenger polling, lead handling or reply generation. Publication and paid actions still require explicit authorization.
 
 ## What is actually working now
 
@@ -133,13 +133,18 @@ window is reset on process restart. Slow scans can take longer than one minute.
 
 Sales policy lives in Avito Ops, not in Humanizer:
 
-- `listing_config.py` loads approved listing facts, offer terms, voice preferences and the repository Markdown Playbook selected by exact `playbook_id`.
+- `listing_config.py` loads listing-to-persona routing plus private persona facts, offer terms, voice and instructions from local files ignored by Git. It also loads one shared private sales strategy file.
 - `sales_engine.py` owns the typed per-conversation state, chooses the next sales action, checks opt-out/manual-review/follow-up eligibility, and builds the dynamic prompt packet.
 - `store.py` persists the typed SalesRuntimeContext per verified chat/listing in SQLite. State is invalidated when the listing route changes.
 - `humanizer.py` is a thin adapter. It maps the already prepared SalesPlan to Humanizer's `CommunicationRequest`, maps the voice profile and conversation messages, and invokes text generation. It does not choose price, discount, sales stage, trial terms or follow-up eligibility.
 - The Worker remains responsible for verified reading, persistence, approval and any future sending. The current implementation does not connect generation to live chats or the sender.
 
 The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
+
+The SalesPlan objective is a stable action ID, not a hardcoded text prompt.
+Human-readable sales instructions come from the private shared strategy file and
+the selected persona profile. Keep code limited to deterministic mechanics,
+validation and safety constraints.
 
 Runtime state is persisted only when explicitly supplied for a verified chat and its current listing. It is not automatically extracted from live Avito messages, because the live reader still fails closed at G2. Do not infer price acceptance, contact receipt, available time or refusal from unverified DOM/list previews.
 
@@ -203,13 +208,44 @@ author, ordering, history coverage and listing routing are verified.
 
 ## Listing title routing
 
-Each listing config may define exact `aliases` and a repository `playbook_id`.
-The router normalizes Unicode, case, whitespace and punctuation, then accepts a
-title only when exactly one listing name/alias matches. It selects the listing
-configuration that the Sales Engine uses for approved facts, offer, voice and
-Playbook. The Humanizer adapter receives only the resulting SalesPlan. Unknown,
-ambiguous, conflicting or disabled listings are stored for manual review and do
-not reach Humanizer.
+Each route in `.avito-local/listings.json` contains only the Avito listing ID,
+visible title, exact aliases, `persona_id`, enabled flag and timezone. The router
+normalizes Unicode, case, whitespace and punctuation, then accepts a title only
+when exactly one name/alias matches. It resolves that route to a private persona
+file; unknown, ambiguous, conflicting or disabled routes stay in manual review
+and do not reach Humanizer.
+
+## Private sales and persona configuration
+
+All real sales context lives outside Git in `.avito-local/`:
+
+```text
+.avito-local/
+  sales-playbook.md       # shared sales strategy for all configured accounts
+  listings.json           # listing IDs/titles/aliases -> persona_id
+  personas/
+    <persona_id>.json     # facts, offer, positioning, voice and follow-up settings
+  worker.sqlite3          # verified per-chat state and message storage
+```
+
+- The shared `sales-playbook.md` is the owner's common strategy. It is loaded as
+  data at runtime, not embedded in Python.
+- Each persona JSON owns its verified facts, price/offer, niche-specific
+  positioning and objections, voice/examples and automation settings.
+- `listings.json` only routes Avito listings to personas; it must not duplicate
+  tutor facts or sales copy.
+- `SalesRuntimeContext` in SQLite is separate again: it belongs to one verified
+  chat and contains conversation-specific state.
+- Code contains generic validation and safety rules, never tutor biographies,
+  prices, contact handles, persona copy or account-specific sales instructions.
+
+Copy the sanitized templates from `docs/examples/` into `.avito-local/` and
+replace every placeholder locally. The default paths are configurable with
+`AVITO_LISTING_CONFIG_PATH`, `AVITO_PERSONA_DIR` and
+`AVITO_SALES_PLAYBOOK_PATH`. This also allows each Avito account to have its
+own listing file and persona directory while sharing the common strategy file.
+The entire `.avito-local/` directory is ignored by Git. Never commit real
+persona files, the shared playbook, customer messages or account-specific facts.
 
 `route-scan` is separate from the passive list observer. It opens only channels
 without a current cached route (or routes whose displayed title changed / aged
@@ -227,7 +263,7 @@ identity or follow-up eligibility.
 
 ## Listing creation/editing
 
-Read `skills/avito-card-creation/SKILL.md` and `harness/README.md`. This original tool is **separate** from Messenger and uses a journal + explicit authorization for apply. Do not mix a publication flow and a chat poller in the same Chrome simultaneously.
+Read `skills/avito-card-creation/SKILL.md` and `harness/README.md` only when the owner explicitly asks to create, prepare or edit an ad. Harness is a separate, on-demand flow: Messenger never starts it, never creates ads during polling and never shares its workflow with reply generation. It uses a journal + explicit authorization for apply. Do not run Harness and Messenger simultaneously against the same Chrome profile.
 
 ## For the local coding agent
 

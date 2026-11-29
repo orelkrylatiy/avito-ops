@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "example-tutor",
+  "language": "ru",
+  "humanizer_profile": "example-tutor",
+  "domain": "tutoring",
+  "facts": {
+    "teacher": "<APPROVED_TEACHER_NAME>",
+    "education": "<VERIFIED_EDUCATION>",
+    "experience": "<VERIFIED_EXPERIENCE>"
+  },
+  "offer": {
+    "price_rub": null,
+    "price_unit": null,
+    "price_policy": "on_request",
+    "counteroffer_price_rub": null,
+    "trial": {
+      "available": null,
+      "free": null,
+      "duration_minutes": null
+    },
+    "platform": null,
+    "contact": {
+      "policy": "none",
+      "channel": null,
+      "handle": null
+    }
+  },
+  "business_rules": [],
+  "persona_instructions": "<PRIVATE_POSITIONING_AND_NICHE_SPECIFIC_SALES_NOTES>",
+  "voice": {
+    "description": "<HOW_THIS_PERSONA_NATURALLY_WRITES>",
+    "prefer": [],
+    "avoid": []
+  },
+  "voice_examples": [],
+  "automation": {
+    "follow_up": {
+      "enabled": false,
+      "delay_minutes": 10,
+      "max_attempts": 1,
+      "quiet_hours": {
+        "enabled": true,
+        "start": "22:00",
+        "end": "09:00",
+        "timezone": "Europe/Moscow"
+      }
+    }
+  }
+}

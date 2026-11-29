@@ -67,15 +67,56 @@ Separate `harness/example.manifest.json` and `skills/avito-card-creation/SKILL.m
 
 ## Sales Engine and Humanizer contract (offline-only)
 
-The listing configuration is the source of approved static data:
-- `facts`: verified tutor/listing facts;
-- `offer`: typed price policy, trial terms, platform and contact policy;
-- `business_rules`: listing-specific constraints;
-- `voice` and `voice_examples`: speaking style only;
-- `playbook_id`: exact ID of a repository Markdown Sales Playbook.
+### Private listing and persona configuration
 
-The listing's `language` field is the language of outgoing chat text, not the
-language being taught (for example, Russian for a Russian-language Avito
+Real business context is loaded from ignored local files; it is not embedded in
+the code or committed repository content.
+
+The listing manifest uses schema_version 2 and contains routing only:
+
+~~~json
+{
+  "schema_version": 2,
+  "listings": [
+    {
+      "id": "<verified-avito-listing-id>",
+      "name": "<exact-visible-title>",
+      "aliases": ["<exact-alternative-title>"],
+      "persona_id": "example-tutor",
+      "enabled": false,
+      "timezone": "Europe/Moscow"
+    }
+  ]
+}
+~~~
+
+The matching private persona file is .avito-local/personas/example-tutor.json
+(schema_version 1). It contains language, Humanizer profile, domain, approved
+facts, typed offer, business rules, persona-specific positioning/instructions,
+voice, voice examples and follow-up/quiet-hours settings. A persona can be
+referenced by multiple listing titles; the route manifest does not duplicate
+those facts.
+
+One shared private file, .avito-local/sales-playbook.md, contains the owner's
+general sales strategy and is supplied to every selected persona. It is loaded
+as runtime data, not a Python/JavaScript constant or a tracked repository
+prompt. The persona file adds niche-specific positioning and verified facts.
+Conversation-specific facts and progress belong in the per-chat SQLite
+SalesRuntimeContext, never in the shared playbook or persona profile.
+
+Default paths are configurable with AVITO_LISTING_CONFIG_PATH,
+AVITO_PERSONA_DIR and AVITO_SALES_PLAYBOOK_PATH. The default persona directory
+is a personas/ sibling of the listing manifest; the default shared strategy
+path is .avito-local/sales-playbook.md. The entire .avito-local/ directory is
+Git-ignored. docs/examples/ contains placeholders only.
+
+Legacy schema_version 1 inline listing configurations remain readable during
+migration only when they do not reference repository playbook_id. The old
+repository-playbook lookup has been removed. New configuration must use
+schema_version 2 and private persona files.
+
+The listing/persona language field is the language of outgoing chat text, not
+the language being taught (for example, Russian for a Russian-language Avito
 conversation about Slovak lessons).
 
 `sales_engine.py` is the project-owned business layer. It receives a typed
@@ -92,6 +133,13 @@ refusal or explicit opt-out) and selects the corresponding action. Unrecognized
 text falls back to the trusted stored stage. This is intentionally a narrow
 deterministic router, not an NLP classifier; the conversation is still passed to
 Humanizer for natural-language formulation.
+
+The SalesPlan objective is a stable action key (for example,
+answer_and_discover_goal or coordinate_time), not a natural-language prompt.
+Detailed sales strategy and wording guidance come from the private shared
+sales-playbook file and the selected persona instructions. Do not add persona
+copy or general sales scripts to sales_engine.py; keep only deterministic state,
+validation and safety constraints in code.
 
 The Humanizer adapter only converts a SalesPlan and verified ordered messages
 to `CommunicationRequest`, maps the configured voice profile, and invokes
@@ -116,9 +164,9 @@ the stored state. Missing state is returned as absent, never guessed. This is
 durable storage only: the current live reader does not automatically extract
 goal, price acceptance, refusal, contact or scheduling facts from buyer messages.
 
-The full listing Playbook is included in the SalesPlan's trusted business rules,
-not embedded into the bounded JSON context. The adapter forwards those rules
-without making business decisions.
+The shared private sales strategy and selected persona instructions are included
+in the SalesPlan's trusted business rules, not embedded into the bounded JSON
+context. The adapter forwards those rules without making business decisions.
 
 **History limit:** the pinned Humanizer Framework currently forwards at most the
 last 8 messages / 5,000 characters to the provider and clips JSON context to

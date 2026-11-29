@@ -5,13 +5,14 @@
 Build a reliable, read-only browser inbox observer for the owner's Avito
 account on local Linux or a VPS with a persistent Chrome profile. The future
 service may detect new incoming messages, store them in SQLite, notify Telegram
-and prepare human-reviewed drafts. Do not implement mass outreach.
+and prepare human-reviewed drafts. Do not implement mass outreach. Listing
+Harness is separate and must run only when the owner explicitly requests an
+ad-creation or editing task; never start it from Messenger polling.
 
 ## Current repository state (2026-11-30)
 
-- The repository head reviewed for this handoff is
-  `282476993a5c612dbbb31afb1b9d2ea6d76cbd54`; the latest GitHub Actions run
-  on that head completed successfully.
+- Always inspect the current main branch and latest GitHub Actions run before
+  changing code; this handoff intentionally does not pin an old commit SHA.
 - `src/avito_worker/` contains fixture ingestion, SQLite storage, safety
   guards, a visible-list observer, title-based dialog routing and a separate
   manual one-shot test sender.
@@ -42,6 +43,26 @@ and prepare human-reviewed drafts. Do not implement mass outreach.
 See [the 2026-11-30 readiness review](reports/2026-11-30-readiness-review.md),
 [the browser reconnaissance](reports/2026-11-29-browser-recon.md) and
 [the listing-title routing check](reports/2026-11-30-listing-title-routing.md).
+
+## Private persona configuration
+
+Do not put real account context, persona text, tutor facts, prices, contacts or
+sales copy in source code, tracked docs, fixtures or PRs. Runtime configuration
+is kept under the Git-ignored .avito-local directory:
+
+- sales-playbook.md: one shared private sales strategy used across configured
+  accounts;
+- listings.json: route-only mapping from Avito listing IDs/titles/aliases to
+  persona_id;
+- personas/<persona_id>.json: approved facts, offer, niche positioning,
+  business rules, voice/examples and follow-up settings;
+- SQLite: state and history for each verified conversation.
+
+Use schema_version 2 for listing routes and schema_version 1 for persona files.
+The listing manifest must not duplicate persona facts. Paths are configured by
+AVITO_LISTING_CONFIG_PATH, AVITO_PERSONA_DIR and AVITO_SALES_PLAYBOOK_PATH.
+Examples in docs/examples are placeholders only. Keep code generic; do not
+reintroduce repository playbook IDs or hardcoded sales copy.
 
 ## Required investigation: evidence before implementation
 
@@ -76,9 +97,13 @@ cookies, tokens or CAPTCHA answers.
 
 ## Sales Engine / Humanizer contract
 
-Business policy belongs to project-owned `sales_engine.py`. Humanizer only
-writes text for a prepared SalesPlan. Do not move price, discount, scheduling,
-contact or follow-up decisions into the model.
+The Sales Engine owns deterministic state, validation, offer constraints and
+stable action IDs only. Human-readable selling strategy is loaded from the
+private shared sales-playbook file; niche positioning and approved facts are
+loaded from the selected private persona JSON. Do not hardcode sales scripts,
+persona facts or account-specific copy in sales_engine.py. Humanizer only writes
+text for the prepared SalesPlan and must not decide price, discount, scheduling,
+contact or follow-up eligibility.
 
 The planned default is one generation call, not a second LLM call solely for
 memory. A future structured response may contain `reply` plus a validated
