@@ -1,6 +1,6 @@
-"""Deterministic CLI: offline fixture run or safe CDP connectivity probe.
+"""Deterministic CLI for fixtures, read-only observation and allowlisted test sends.
 
-Live inbox parsing and sending intentionally require local reconnaissance.
+Production inbox parsing and automated sends remain gated on live reconnaissance.
 """
 
 import argparse
