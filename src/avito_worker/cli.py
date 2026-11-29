@@ -181,11 +181,12 @@ async def execute(args: argparse.Namespace) -> None:
                 return
             body = input("Enter the exact test message to send: ")
             print("Review the exact text above in this terminal. This will send once to the allowlisted test chat.")
-            confirmation = input(f"Type SEND {args.chat_id[-4:]} to confirm: ")
+            confirmation = input(f"Type SEND {args.chat_id} to confirm: ")
             result = await send_one_test_message(
                 store=store,
                 cdp_url=cdp_url,
                 chat_id=args.chat_id,
+                allowlisted_chat_id=configured_test_chat,
                 expected_account_name=args.expected_account_name or "",
                 user_data_dir=os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
                 profile_directory=os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
