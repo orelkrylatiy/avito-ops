@@ -151,7 +151,6 @@ async def _target_chat_page(
                     raise ReconRequired("Could not open the explicitly selected test conversation.") from None
             try:
                 await page.wait_for_load_state("domcontentloaded", timeout=10000)
-                await page.wait_for_selector('[data-marker="messagesHistory/list"]', state="attached", timeout=15000)
                 snapshot = await page.evaluate(_SEND_UI_SNAPSHOT_JS, expected_account_name)
             except PlaywrightError:
                 raise ReconRequired("The test conversation did not finish loading in the visible UI.") from None
