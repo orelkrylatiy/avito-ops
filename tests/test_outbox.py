@@ -44,7 +44,25 @@ class FollowupOutboxTests(unittest.TestCase):
         self.assertEqual(self.store.db.execute('SELECT status FROM followup_outbox WHERE id=?', (item,)).fetchone()[0], 'unknown')
         self.assertFalse(self.outbox.claim_once(item))
         with self.assertRaises(OperationBlocked):
-            guarded_send('chat', 'Synthetic follow-up')
+            guarded_send(
+                target_chat_id='chat', visible_chat_id='different-chat',
+                expected_account_name='Synthetic Seller', account_verified=True,
+                body='Synthetic follow-up', reviewed_body='Synthetic follow-up',
+                confirmation='SEND chat',
+            )
+
+    def test_test_send_attempt_is_one_shot_and_restart_becomes_unknown(self):
+        attempt = self.store.begin_test_send('test-chat', 'Synthetic test body')
+        self.assertEqual(self.store.test_send_attempt(attempt)['status'], 'sending')
+        self.store.close()
+        self.store = Store(self.path)
+        self.assertEqual(self.store.test_send_attempt(attempt)['status'], 'unknown')
+        self.assertFalse(self.store.finish_test_send(attempt, confirmed=True))
+        second = self.store.begin_test_send('test-chat', 'Another synthetic body')
+        self.assertTrue(self.store.finish_test_send(second, confirmed=True))
+        self.assertEqual(self.store.test_send_attempt(second)['status'], 'sent')
+        columns = {row[1] for row in self.store.db.execute('PRAGMA table_info(test_send_attempts)')}
+        self.assertNotIn('body', columns)
 
     def test_new_inbound_blocks_approved_attempt(self):
         item = self.outbox.stage('chat', 'out')
