@@ -60,12 +60,21 @@ Follow-up configuration and checks later on 2026-11-29:
 - Humanizer Framework was pinned as an optional dependency and its synthetic `MockProvider` dry-run returned `status=ok`, one provider call, zero validation issues and `sent=false`. The aggregate Telegram preview returned zero pending tasks and `sent=0`; no Telegram transport or send was attempted.
 - Final offline checks after autonomous browser-session changes: Avito Worker unit tests — 25 passed; Listing Harness — 15 passed; Humanizer Framework test suite — passed; Ruff check/format and package validator — passed. A CLI bootstrap with a synthetic fixture created zero review tasks even with the private CDP environment loaded.
 
+## Second live pass: title association and passive socket window
+
+- Reused the existing Work Chrome on CDP port `9224`; the tab remained at `/profile/messenger`. No conversation row was clicked and no page reload was performed.
+- The inbox rendered 10 visible conversation rows. All 10 exposed a `/profile/messenger/channel/<id>` route. Nine contained the Avito DOM marker `channels/item-title`; the same rows also exposed `channels/user-title` and `channels/item-price`. Only marker names and counts were retained, not titles, prices, previews, chat IDs or buyer names. This supports a row-level link between a chat and its advertised item title, but does not prove the title is present for every conversation or identify message-level context.
+- The live adapter does not currently copy `channels/item-title` or a listing ID into `Chat`; it only reports row identity evidence and still returns no live conversations. The existing `title` and `listing_id` fields are used by synthetic fixtures, not live parsing. No per-listing allowlist or reply persona router exists.
+- Attached Chrome DevTools Protocol `Network` listeners after the page's socket connections were already established and observed for 25 seconds without reload. One inbound JSON-RPC-shaped frame was received; its sanitized schema keys were `jsonrpc`, `id`, `result`, `ok`. It exposed no `method`, `event`, or `topic` name. No `webSocketCreated` event occurred in this attach window, which is expected for sockets opened earlier and does not mean the sockets were absent. This window did not demonstrate a new-message push event.
+- No raw frames, frame values, endpoint query strings or message bodies were printed or stored. Earlier page-load reconnaissance observed two Avito WebSocket connections and subscription/request methods, but it did not establish a stable incoming-message event or message identity contract.
+- Code review confirms there is no live reply path: `guarded_send()` always raises `OperationBlocked`; Humanizer only runs a synthetic local `MockProvider` fixture; Telegram only has an aggregate dry-run preview with transport disabled. No buyer reply or Telegram message was sent.
+
 ## Next evidence needed
 
-1. Confirm the expected account identity in the visible profile before production polling.
-2. Establish whether opening unread chats changes their state, using a safe owner-approved test conversation and before/after unread evidence.
-3. Identify a stable message ID, timestamp and explicit direction exposed by the UI, or a documented browser event that supplies those facts without replaying private requests.
-4. Establish complete conversation-list coverage and test two identical messages, grouped messages, ordering changes, refresh and pagination with synthetic fixtures.
+1. Establish complete conversation-list coverage, including pagination/virtualization and refresh behavior.
+2. Identify stable message IDs, timestamps and explicit direction in the UI or a documented browser event without replaying private requests.
+3. Establish whether opening unread chats changes their state, using a safe owner-approved test conversation and before/after unread evidence.
+4. Test two identical messages, grouped messages, ordering changes, refresh and pagination with synthetic fixtures.
 5. Only after those gates pass, perform one authorized read-only bootstrap and two repeated `once` runs. Do not send messages or run Listing Harness simultaneously with the Messenger worker.
 
 To reproduce the current live guard without exposing credentials:
