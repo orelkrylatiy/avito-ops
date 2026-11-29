@@ -31,12 +31,18 @@ set -a; source .env.local; set +a
 avito-worker --db .avito-local/recon-2026-11-29.sqlite3 socket-diagnostics --duration 30
 ```
 
-Both modes record only bounded metadata in the private
-`.avito-local/socket-diagnostics/` directory, never frame values, URLs, tokens or
-message text. It keeps at most 10 files of 256 KiB; files older than the selected
-retention (24 hours by default) are deleted when diagnostics next run. Existing
-sockets may be reported with an unknown endpoint because they predate attachment.
-Diagnostics are off by default and do not cause DOM checks or sending.
+The background mode is enabled by default for `list-watch` (including
+`./scripts/run-worker.sh`) and can be disabled with `--no-socket-diagnostics`.
+The standalone `socket-diagnostics` command is opt-in. Both modes record only
+bounded metadata in the private `.avito-local/socket-diagnostics/` directory:
+frame direction, size, JSON top-level field names, and sanitized host/path labels.
+They do not record frame values, URLs/query strings, tokens or message text. The
+observer currently runs consecutive five-minute windows and reattaches between
+them; on errors it retries after 30 seconds. It keeps at most 10 files of 256 KiB;
+files older than the selected retention (24 hours by default) are deleted when
+diagnostics next run. Existing sockets may be reported with an unknown endpoint
+because they predate attachment. **This is diagnostics only:** it does not identify
+new-message events, wake the reader, trigger DOM checks, or send messages.
 
 ## Quickstart: offline
 
