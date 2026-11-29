@@ -41,6 +41,7 @@ Dedicated Chrome profile (local Linux or VPS)
 - `Store.ingest` writes transactionally.
 - A live DOM mismatch raises `ReconRequired` rather than returning `[]`.
 - The CLI prints counts/IDs, not private message bodies.
+- The DB directory and file are private; existing shared directories are **rejected**, never chmodded. On Linux, an OS-backed lock prevents concurrent Worker processes using the same DB.
 
 ## Known future design edges
 

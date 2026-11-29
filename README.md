@@ -57,7 +57,7 @@ avito-worker probe-cdp --cdp http://127.0.0.1:9222
 | `tasks` | List review task IDs and chat IDs, not private message texts |
 | `probe-cdp --cdp URL` | Connectivity and count of Avito tabs, nothing more |
 
-The SQL file contains message bodies and must be treated as sensitive. Paths under `.avito-local/` are ignored by Git.
+The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
 
 ## Listing creation/editing
 

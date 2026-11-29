@@ -22,7 +22,7 @@ Start by reading `AGENTS.md` and `docs/recon-playbook.md`. Work in a dedicated u
 5. Generate sanitized synthetic fixtures plus an evidence-based decision: DOM polling vs WebSocket-assisted polling (WS can be merely a trigger, DOM remains source of truth).
 6. Implement a `LiveCDPReader` satisfying `ChatReader`, with tests that fail closed on missing selectors/login/CAPTCHA/partial lists.
 7. Run `bootstrap` manually once, then `once` twice on an authorized account. Confirm zero replay tasks and reproducible fresh detection. Collect *redacted* evidence only.
-8. Add robust **single-instance** process locking and bounded retry for read-only operations. Do not retry sends.
+8. Verify the built-in POSIX **single-instance** database lock and add bounded retry for read-only browser operations. Do not retry sends.
 9. Only after a stable reader: Telegram **notifications**; then policy-based draft composer with approved school facts; then gated sending, separately reviewed.
 
 ## Non-goals

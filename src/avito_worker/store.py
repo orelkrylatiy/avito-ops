@@ -1,6 +1,7 @@
 """Local durable inbox, draft queue and audit. No automatic outbound sends."""
 import os
 import sqlite3
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -52,21 +53,73 @@ CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
 
 class Store:
     def __init__(self, path: str | Path):
-        self.path = Path(path)
+        self.path = Path(path).absolute()
+        self._lock_fd: int | None = None
+        self.db: sqlite3.Connection | None = None
+
+        # Do not chmod user-owned existing directories! In particular, changing
+        # /tmp, home or an unrelated parent's permissions is destructive.
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if os.name == "posix":
-            os.chmod(self.path.parent, 0o700)
+        parent = self.path.parent.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or (
+            os.name == "posix" and parent.st_mode & 0o077
+        ):
+            raise PermissionError("Database directory must be a private directory (mode 0700)")
+
+        if self.path.is_symlink():
+            raise PermissionError("Database symlinks are not allowed")
         if not self.path.exists():
-            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(self.path, flags, 0o600)
             os.close(fd)
-        self.db = sqlite3.connect(str(self.path), timeout=10)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("PRAGMA busy_timeout=10000")
-        self.db.executescript(SCHEMA)
+        info = self.path.stat()
+        if not stat.S_ISREG(info.st_mode) or (
+            os.name == "posix" and info.st_mode & 0o077
+        ):
+            raise PermissionError("Database must be a private regular file (mode 0600)")
+
+        # Linux VPS: flock is process-scoped and automatically released after
+        # a crash. Never remove lockfiles manually to bypass a live lock.
+        if os.name == "posix":
+            import fcntl
+            lock_path = self.path.with_name(self.path.name + ".lock")
+            if lock_path.is_symlink():
+                raise PermissionError("Lockfile symlinks are not allowed")
+            lock_flags = os.O_CREAT | os.O_RDWR
+            if hasattr(os, "O_NOFOLLOW"):
+                lock_flags |= os.O_NOFOLLOW
+            fd = os.open(lock_path, lock_flags, 0o600)
+            try:
+                lock_info = os.fstat(fd)
+                if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_mode & 0o077:
+                    raise PermissionError("Lockfile must be a private regular file")
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise RuntimeError("Another Avito Worker already owns this database") from exc
+                self._lock_fd = fd
+            finally:
+                if self._lock_fd != fd:
+                    os.close(fd)
+        try:
+            self.db = sqlite3.connect(str(self.path), timeout=10)
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.execute("PRAGMA busy_timeout=10000")
+            self.db.executescript(SCHEMA)
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
-        self.db.close()
+        if self.db is not None:
+            self.db.close()
+            self.db = None
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
 
     @property
     def bootstrapped(self) -> bool:

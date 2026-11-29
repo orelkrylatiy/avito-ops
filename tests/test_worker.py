@@ -1,5 +1,7 @@
 """Offline tests: no Avito network, browser, Telegram or secrets."""
 import asyncio
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -60,6 +62,42 @@ class WorkerTest(unittest.TestCase):
     def test_no_send_without_approval_transport(self):
         with self.assertRaises(OperationBlocked):
             guarded_send("chat", "text")
+
+    def test_repeated_text_distinct_ids_and_durable_restart(self):
+        self.run_reader("inbox-initial.json", bootstrap=True)
+        chat = Chat("chat-2", "demo", (
+            Message("id-a", "in", "Одинаковый текст", "2026-01-02T10:00:00Z"),
+            Message("id-b", "in", "Одинаковый текст", "2026-01-02T10:00:00Z"),
+        ))
+        self.assertEqual(self.store.ingest([chat])["new_messages"], 2)
+        self.assertEqual(self.store.ingest([chat])["review_tasks"], 0)
+        self.assertEqual(len(self.store.tasks()), 1)
+        self.store.close()
+        self.store = Store(Path(self.tmp.name) / "state.sqlite3")
+        self.assertEqual(len(self.store.tasks()), 1)
+        self.assertEqual(self.store.ingest([chat])["new_messages"], 0)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions and file locks")
+    def test_unsafe_parent_rejected_without_chmod(self):
+        directory = Path(self.tmp.name) / "shared"
+        directory.mkdir(mode=0o755)
+        os.chmod(directory, 0o755)
+        with self.assertRaises(PermissionError):
+            Store(directory / "state.sqlite3")
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file locks")
+    def test_parallel_instance_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "already owns"):
+            Store(self.store.path)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlinks")
+    def test_symlink_database_rejected(self):
+        target = Path(self.tmp.name) / "state.sqlite3"
+        linked = Path(self.tmp.name) / "linked.sqlite3"
+        linked.symlink_to(target)
+        with self.assertRaises(PermissionError):
+            Store(linked)
 
     def test_remote_cdp_denied(self):
         for url in ("http://0.0.0.0:9222", "http://example.org:9222", "https://127.0.0.1:9222"):
