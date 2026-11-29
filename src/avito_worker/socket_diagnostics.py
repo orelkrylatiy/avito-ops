@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import time
 import uuid
@@ -16,6 +17,8 @@ from .conversation_list import _LIST_SNAPSHOT_JS, normalize_conversation_rows
 from .guards import ReconRequired, cdp_endpoint
 
 _FIELDS = frozenset({'jsonrpc', 'id', 'method', 'event', 'result', 'params', 'error'})
+# Keep only static-looking RPC/event identifiers; never log IDs, params or results.
+_RPC_LABEL = re.compile(r"(?:[a-z][a-z0-9_-]{0,31}\\.[A-Za-z][A-Za-z0-9_.:-]{0,79}|subscribeV2)\\Z")
 _MAX_BYTES = 256 * 1024
 _MAX_FILES = 10
 
@@ -37,6 +40,12 @@ def frame_summary(direction: str, response: dict) -> dict:
         if isinstance(obj, dict):
             result['json_object'] = True
             result['json_fields'] = sorted(_FIELDS.intersection(obj))
+            method = obj.get('method')
+            event = obj.get('event')
+            if isinstance(method, str) and _RPC_LABEL.fullmatch(method):
+                result['rpc_method'] = method
+            if isinstance(event, str) and _RPC_LABEL.fullmatch(event):
+                result['event_type'] = event
     return result
 
 
