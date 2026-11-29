@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from contextlib import asynccontextmanager
 from urllib.parse import quote, urlparse
@@ -92,10 +93,10 @@ def normalize_send_ui_snapshot(snapshot: dict, expected_chat_id: str) -> dict:
         raise ReconRequired("The active page is not the expected Avito origin.")
     path = snapshot.get("path", "")
     match = _CHANNEL_PATH.fullmatch(path) if isinstance(path, str) else None
-    if not match or snapshot.get("chat_id") != expected_chat_id:
-        raise ReconRequired("The visible conversation does not match the requested test chat.")
     if snapshot.get("login_required") or snapshot.get("captcha"):
         raise HumanRequired("Avito requires manual login or security verification.")
+    if not match or snapshot.get("chat_id") != expected_chat_id:
+        raise ReconRequired("The visible conversation does not match the requested test chat.")
     if snapshot.get("account_verified") is not True:
         raise HumanRequired("The visible seller account does not match AVITO_EXPECTED_ACCOUNT_NAME.")
     if snapshot.get("loading") or snapshot.get("history_loaded") is not True:
@@ -134,10 +135,12 @@ async def _target_chat_page(
             browser = await playwright.chromium.connect_over_cdp(endpoint, timeout=10000)
         except PlaywrightError:
             raise ReconRequired("Configured Work Chrome CDP is unavailable.") from None
+        page = None
+        created_page = False
         try:
             pages = [
-                page for context in browser.contexts for page in context.pages
-                if urlparse(page.url).hostname in {"avito.ru", "www.avito.ru"}
+                candidate for context in browser.contexts for candidate in context.pages
+                if urlparse(candidate.url).hostname in {"avito.ru", "www.avito.ru"}
             ]
             if len(pages) > 1:
                 raise ReconRequired("Leave exactly one Avito tab open for the test sender.")
@@ -145,6 +148,7 @@ async def _target_chat_page(
                 page = pages[0]
             elif browser.contexts:
                 page = await browser.contexts[0].new_page()
+                created_page = True
             else:
                 raise ReconRequired("Configured Chrome has no browser context.")
             target_url = f"https://www.avito.ru/profile/messenger/channel/{quote(chat_id, safe='')}"
@@ -161,7 +165,13 @@ async def _target_chat_page(
             normalized = normalize_send_ui_snapshot(snapshot, chat_id)
             yield page, normalized
         finally:
-            await browser.close()
+            # Do not close the owner's CDP-attached browser. The Playwright
+            # context disconnects the client on exit; close only our own new tab.
+            if created_page and page is not None:
+                try:
+                    await page.close()
+                except PlaywrightError:
+                    pass
 
 
 async def inspect_send_ui(
@@ -258,17 +268,44 @@ async def send_one_test_message(
             # One click only. Never retry after a timeout or ambiguous result.
             await send_button.click(timeout=5000)
             await page.wait_for_function(
-                """(arg) => {
-                  const n = s => (s || '').replace(/\\s+/g, ' ').trim();
-                  const count = [...document.querySelectorAll('[data-marker="messageText"]')]
-                    .filter(el => n(el.innerText || el.textContent) === n(arg.body)).length;
-                  const composer = document.querySelector('[data-avito-worker-target="composer"]');
-                  const value = composer ? ('value' in composer ? composer.value : (composer.innerText || composer.textContent || '')) : 'missing';
-                  return count > arg.before && !n(value);
+                r"""(arg) => {
+                  const n = s => (s || '').replace(/\s+/g, ' ').trim();
+                  const visible = (el) => {
+                    const rect = el.getBoundingClientRect();
+                    const style = getComputedStyle(el);
+                    return rect.width > 0 && rect.height > 0 &&
+                      style.display !== 'none' && style.visibility !== 'hidden';
+                  };
+                  const roots = [...document.querySelectorAll('[data-marker="message"]')];
+                  const count = roots.filter(root => {
+                    const text = root.querySelector('[data-marker="messageText"]');
+                    return text && n(text.innerText || text.textContent) === n(arg.body);
+                  }).length;
+                  const candidates = [...document.querySelectorAll(
+                    'textarea,input:not([type="hidden"]):not([type="submit"]):not([type="button"]),[contenteditable="true"],[role="textbox"]'
+                  )].filter(visible).filter(el => {
+                    const label = [
+                      el.getAttribute('data-marker') || '',
+                      el.getAttribute('aria-label') || '',
+                      el.getAttribute('placeholder') || '',
+                      el.getAttribute('role') || ''
+                    ].join(' ');
+                    return /message|сообщ|написать|ответить/i.test(label);
+                  });
+                  const composer = candidates.length === 1 ? candidates[0] : null;
+                  const value = composer
+                    ? ('value' in composer ? composer.value : (composer.innerText || composer.textContent || ''))
+                    : 'missing';
+                  return location.origin === 'https://www.avito.ru' &&
+                    location.pathname === arg.path &&
+                    count > arg.before && !!composer && !n(value);
                 }""",
-                {"body": body, "before": before_count},
+                {"body": body, "before": before_count, "path": f"/profile/messenger/channel/{chat_id}"},
                 timeout=12000,
             )
+        except asyncio.CancelledError:
+            store.finish_test_send(attempt_id, confirmed=False)
+            raise
         except Exception:
             store.finish_test_send(attempt_id, confirmed=False)
             raise OperationBlocked(
