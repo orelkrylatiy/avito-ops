@@ -215,14 +215,14 @@ async def send_one_test_message(
             raise ReconRequired("The verified composer or send button changed before use.")
         body_normalized = " ".join(body.split())
         before_count = await page.locator('[data-marker="messageText"]').evaluate_all(
-            "(nodes, text) => { const n = s => (s || '').replace(/\\s+/g, ' ').trim(); "
+            r"(nodes, text) => { const n = s => (s || '').replace(/\s+/g, ' ').trim(); return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
             "return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
             body,
         )
         try:
             await composer.fill(body)
             current_value = await composer.evaluate(
-                "el => ('value' in el ? el.value : (el.innerText || el.textContent || '')).replace(/\\\\s+/g, ' ').trim()"
+                r"el => ('value' in el ? el.value : (el.innerText || el.textContent || '')).replace(/\s+/g, ' ').trim()"
             )
         except Exception:
             raise ReconRequired("The message composer could not be filled safely.") from None
