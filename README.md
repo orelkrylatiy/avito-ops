@@ -141,6 +141,11 @@ Sales policy lives in Avito Ops, not in Humanizer:
 
 The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
 
+The SalesPlan objective is a stable action ID, not a hardcoded text prompt.
+Human-readable sales instructions come from the private shared strategy file and
+the selected persona profile. Keep code limited to deterministic mechanics,
+validation and safety constraints.
+
 Runtime state is persisted only when explicitly supplied for a verified chat and its current listing. It is not automatically extracted from live Avito messages, because the live reader still fails closed at G2. Do not infer price acceptance, contact receipt, available time or refusal from unverified DOM/list previews.
 
 **Conversation facts are not yet auto-extracted.** The planned default is not to add a second LLM call just to update memory. Once G2 is accepted, the preferred G4 contract is one generation call with a strict structured envelope containing the reply and a small, provenance-backed `facts_patch`. Only explicitly stated low-risk facts (goal, current level and preferred time) may be candidates for persistence. Price acceptance, availability, confirmed slots, contact state, refusal and opt-out remain governed by deterministic checks or human confirmation. If the provider cannot guarantee the structured contract, no fact patch is applied; the system must not parse arbitrary free text or silently add another model call.
