@@ -38,14 +38,17 @@ state, so do not use a live customer conversation for this experiment.
 2. Set `AVITO_TEST_CHAT_ID` to the exact channel ID of the owner-controlled
    test conversation. This setting is an allowlist for the manual test sender.
 3. Start list monitoring and note the test channel's current unread/read state.
-4. Open the test conversation and compare the read state before/after.
-5. Send one test message from the other account at a known time. Observe the DOM
+4. Stop list monitoring with Ctrl+C before running another Worker command. The
+   watcher holds the same SQLite single-instance lock used by `inspect-send-ui`
+   and `send-test`; do not run them concurrently.
+5. Open the test conversation and compare the read state before/after.
+6. Send one test message from the other account at a known time. Observe the DOM
    and passive socket diagnostics during the same time window.
-6. Record only selector/attribute names, safe event labels, counts and timing.
+7. Record only selector/attribute names, safe event labels, counts and timing.
    Do not commit names, message text, channel IDs, raw payloads or screenshots.
-7. Repeat with identical message text to determine whether stable message IDs
+8. Repeat with identical message text to determine whether stable message IDs
    and ordering are available. Text, timestamp and DOM position are not IDs.
-8. Check history loading, navigation and refresh behavior. Confirm whether the
+9. Check history loading, navigation and refresh behavior. Confirm whether the
    conversation is associated with a stable listing ID.
 
 ## Manual UI test sender
