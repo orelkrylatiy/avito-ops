@@ -40,6 +40,7 @@ class SendGuardTests(unittest.TestCase):
     def test_send_guard_rejects_wrong_chat_account_body_or_confirmation(self):
         common = {
             "target_chat_id": "test-chat",
+            "allowlisted_chat_id": "test-chat",
             "visible_chat_id": "test-chat",
             "expected_account_name": "Synthetic Seller",
             "account_verified": True,
@@ -60,12 +61,13 @@ class SendGuardTests(unittest.TestCase):
     def test_send_guard_rejects_empty_or_overlong_body(self):
         common = {
             "target_chat_id": "test-chat",
+            "allowlisted_chat_id": "test-chat",
             "visible_chat_id": "test-chat",
             "expected_account_name": "Synthetic Seller",
             "account_verified": True,
             "body": "",
             "reviewed_body": "",
-            "confirmation": "SEND chat",
+            "confirmation": "SEND test-chat",
         }
         with self.assertRaises(OperationBlocked):
             guarded_send(**common)
