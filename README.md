@@ -101,6 +101,8 @@ incomplete conversation data.
 | `list-bootstrap` | Seed IDs from currently visible rows; creates no message tasks |
 | `list-once` | Record visible rows and report previously unseen stable channel IDs |
 | `list-watch --adaptive` | Foreground list observer with an adaptive interval and passive socket metadata logging; no replies |
+| `route-scan --limit 25` | Open unmapped or stale dialogs, read only the displayed ad title, and persist a unique title/alias route; opening may mark a chat read |
+| `listing-routes` | Show disabled, ambiguous and unresolved title routes for manual review; prints channel IDs and ad titles only |
 | `inspect-send-ui --chat-id ID` | Inspect composer/button candidates in the configured test conversation; may mark it read, never sends |
 | `send-test --chat-id ID` | Send one manually typed message only to `AVITO_TEST_CHAT_ID`, after full-ID confirmation |
 
@@ -162,6 +164,29 @@ This proves only that a manually approved UI test message can be sent in the
 selected test conversation. It does not unblock live reading, automatic replies,
 or follow-up sending. The live reader still fails closed until message identity,
 author, ordering, history coverage and listing routing are verified.
+
+## Listing title routing
+
+Each listing config may define exact `aliases` and a repository `playbook_id`.
+The router normalizes Unicode, case, whitespace and punctuation, then accepts a
+title only when exactly one listing name/alias matches. It selects that listing's
+language, Humanizer profile, approved facts, business rules and playbook. Unknown,
+ambiguous, conflicting or disabled listings are stored for manual review and do
+not reach Humanizer.
+
+`route-scan` is separate from the passive list observer. It opens only channels
+without a current cached route (or routes whose displayed title changed / aged
+past the refresh window), reads the dialog header, compares it with the list row,
+and stores `channel_id -> internal listing_id`. A scan is bounded to 25 dialogs
+per run by default. `./scripts/run-worker.sh` runs this bounded scan on each poll;
+direct `list-watch` remains passive unless passed `--route-dialogs`. Opening a conversation may mark it read. This path reads
+no message bodies and sends nothing. Do not run it alongside another Worker or
+Listing Harness process using the same Chrome/SQLite state.
+
+This does not unlock live reply generation or follow-ups: current Avito message
+nodes still lack stable message IDs and explicit timezone timestamps, and history
+coverage remains unverified. The route cache cannot be used as proof of message
+identity or follow-up eligibility.
 
 ## Listing creation/editing
 

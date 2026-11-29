@@ -9,6 +9,8 @@ Dedicated Chrome profile (local Linux or VPS)
           |
   live adapter (TBD: DOM, socket observation)
           |
+  explicit dialog-title routing (optional; may mark a chat read)
+          |
   normalized Chat/Message records
           |
    SQLite inbox and review tasks
@@ -27,6 +29,7 @@ Dedicated Chrome profile (local Linux or VPS)
 | Component | Responsibility | Must never do |
 | --- | --- | --- |
 | Reader adapter | Read verified browser state and produce stable IDs/direction | Draft/send, store DB state, decide price |
+| Listing router | Resolve a visible dialog ad title to one enabled local listing profile | Guess on an unknown or ambiguous title; read buyer message bodies |
 | Core | Select new messages, route to review | Depend on CSS selectors |
 | Store | Transactional ingestion, uniqueness, bootstrap flag, draft lifecycle | Parse Avito HTML |
 | Composer (future) | Propose replies based on approved facts | Confirm unavailable slots, invent pricing |
@@ -41,6 +44,7 @@ Dedicated Chrome profile (local Linux or VPS)
 - Historical first snapshot is recorded by `bootstrap`, **not** turned into leads.
 - A task is created only when the latest verified observed chat message is **incoming and newly discovered**.
 - Current live task text is NULL and Humanizer is not connected to live chats. The manual `send-test` path accepts only owner-entered text for an allowlisted test chat; it cannot send generated lead replies.
+- `route-scan` uses exact listing names/aliases and persists title evidence per channel. A changed/missing/stale title is rechecked; unresolved or disabled listings stay in manual review.
 - `Store.ingest` writes transactionally.
 - A live DOM mismatch raises `ReconRequired` rather than returning `[]`.
 - The CLI prints counts/IDs, not private message bodies.

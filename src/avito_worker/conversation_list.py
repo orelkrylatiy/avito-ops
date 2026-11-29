@@ -27,6 +27,7 @@ class ConversationPreview:
     read_state: bool | None
     last_sender: str
     incoming_unread: bool = False
+    item_title: str = ""
 
 
 def normalize_conversation_rows(snapshot: dict[str, Any]) -> list[ConversationPreview]:
@@ -69,6 +70,9 @@ def normalize_conversation_rows(snapshot: dict[str, Any]) -> list[ConversationPr
         sender = row.get("last_sender")
         if sender not in ("seller", "unknown"):
             raise ReconRequired("The conversation row has ambiguous sender evidence.")
+        item_title = row.get("item_title", "")
+        if not isinstance(item_title, str) or len(item_title) > 500:
+            raise ReconRequired("The conversation row has an invalid listing title.")
         incoming_unread = (
             read_state is False
             and row.get("unread_indicator") is True
@@ -85,6 +89,7 @@ def normalize_conversation_rows(snapshot: dict[str, Any]) -> list[ConversationPr
                 read_state=read_state,
                 last_sender=sender,
                 incoming_unread=incoming_unread,
+                item_title=item_title.strip(),
             )
         )
     ids = [row.channel_id for row in result]
@@ -138,6 +143,7 @@ _LIST_SNAPSHOT_JS = r"""(expectedAccountName) => {
       identity_matches: !!match && !!rowId && rowId === match[1],
       peer_title_present: !!link.querySelector('[data-marker="channels/user-title"]'),
       item_title_present: !!link.querySelector('[data-marker="channels/item-title"]'),
+      item_title: link.querySelector('[data-marker="channels/item-title"]')?.innerText?.replace(/\s+/g, ' ').trim() || '',
       preview_present: !!preview,
       unread_indicator: unreadIndicator,
       preview_at: link.querySelector('[data-marker="channels/channel-datetime"]')?.getAttribute('datetime') || '',
