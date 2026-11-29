@@ -286,6 +286,32 @@ frame observation, not a new-message event or DOM correlation; socket wake-ups
 remain disabled. The private opt-in diagnostic output is limited to ten 256 KiB
 files; expiry is enforced on the next diagnostic run, not continuously.
 
+## Read/unread DOM comparison — 2026-11-29
+
+A fresh passive CDP snapshot of the already-open, account-verified Messenger list
+returned aggregate counts only; no chat IDs, preview text, titles or message content
+were printed or saved. The 597 rendered rows grouped as follows:
+
+| `data-read` | unread preview class | seller receipt marker | rows |
+| --- | --- | --- | ---: |
+| `false` | present | absent | 20 |
+| `true` | absent | absent | 293 |
+| `true` | absent | present (`Read`/`Delivered`) | 283 |
+| missing | absent | absent | 1 |
+
+The observer classified the 20 `false` + unread-class + preview + no-seller-receipt
+rows as `incoming_unread` candidates. It did not classify the other 577 rows as
+candidates. This snapshot supports that `data-read=false` and the unread preview
+class agree in this current DOM. It does not prove that an unread row represents a
+new customer message: platform system events can also be unread. The code does not
+create a message ID or count messages from these rows. No conversation was opened,
+so the possible read-state side effect of opening a dialog remains untested.
+
+This was a single live snapshot, not a controlled before/after experiment. Stable
+message IDs, per-message authors/order, complete history and a stable listing ID
+remain unverified; the next evidence still requires one owner-designated test
+dialog and a controlled new incoming event.
+
 ## Synthetic real-provider check
 
 The pinned Humanizer Framework's OpenCode provider was tested with the host's
