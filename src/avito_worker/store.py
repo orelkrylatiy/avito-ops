@@ -222,6 +222,36 @@ class Store:
         keys = ('chat_id', 'outbound_message_id', 'listing_id', 'scheduled_at_utc', 'status', 'has_draft')
         return [dict(zip(keys, row)) for row in rows]
 
+    def due_followup_candidates(self, *, now: datetime, listings: dict) -> list[dict[str, object]]:
+        """Return due plan metadata; each requires a fresh verified chat before use.
+
+        A database match does not establish current eligibility or full history.
+        Disabled, removed or unknown listings are excluded. No text is returned.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        rows = self.db.execute(
+            "SELECT p.chat_id,p.outbound_message_id,p.listing_id,p.scheduled_at_utc "
+            "FROM followup_plans p JOIN chats c ON c.chat_id=p.chat_id "
+            "WHERE p.status='pending' AND p.scheduled_at_utc<=? "
+            "AND c.listing_id=p.listing_id AND c.last_observed_message_id=p.outbound_message_id "
+            "AND NOT EXISTS(SELECT 1 FROM followup_drafts d WHERE d.chat_id=p.chat_id "
+            "AND d.outbound_message_id=p.outbound_message_id) "
+            "ORDER BY p.scheduled_at_utc, p.chat_id",
+            (now.astimezone(UTC).isoformat(),),
+        )
+        result = []
+        for chat_id, outbound_id, listing_id, due_at in rows:
+            listing = listings.get(listing_id)
+            if listing is None or listing.id != listing_id or not listing.enabled or not listing.follow_up_enabled:
+                continue
+            result.append({'chat_id': chat_id, 'outbound_message_id': outbound_id,
+                           'listing_id': listing_id, 'scheduled_at_utc': due_at,
+                           'requires_fresh_verification': True})
+            if len(result) == 100:
+                break
+        return result
+
     def followup_draft(self, chat_id: str, outbound_message_id: str) -> dict[str, object] | None:
         """Return an explicitly requested active review draft, never an approved send."""
         row = self.db.execute(

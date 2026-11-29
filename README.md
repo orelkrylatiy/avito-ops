@@ -164,6 +164,9 @@ without message text. See `docs/examples/listings.example.json` for the config f
 To inspect one active review draft locally, use `avito-worker followup-draft
 --chat-id CHAT_ID --outbound-message-id MESSAGE_ID`. This prints draft text to
 the terminal; cancelled or stale drafts are not returned, and it does not send.
+`avito-worker followups-due --config .avito-local/listings.json` lists due
+candidate metadata, subject to the chosen `--db`. Every result still requires
+a fresh verified conversation and eligibility check before generating a draft.
 No live message IDs or complete histories have been established,
 so do not use list-only observations as evidence for scheduling or sending.
 

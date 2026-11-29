@@ -10,6 +10,33 @@ from avito_worker.followup import prepare_due_draft
 
 
 class FollowupStoreTests(unittest.TestCase):
+    def test_due_candidates_after_restart_require_current_listing_and_fresh_check(self):
+        from dataclasses import replace
+        listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)
+        chat = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T12:03:00+00:00')), listing_id='1')
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'state.db'
+            store = Store(path)
+            store.ingest([chat], bootstrap=True)
+            self.assertTrue(store.plan_followup(chat_id='chat', listing=listing, outbound_message_id='out1', history_complete=True, latest_message_id='out1', eligible=True))
+            store.close()
+            store = Store(path)
+            now = datetime(2026, 11, 29, 12, 13, tzinfo=UTC)
+            self.assertEqual(store.due_followup_candidates(now=datetime(2026, 11, 29, 12, 12, tzinfo=UTC), listings={'1': listing}), [])
+            self.assertEqual(store.due_followup_candidates(now=now, listings={}), [])
+            self.assertEqual(store.due_followup_candidates(now=now, listings={'1': replace(listing, enabled=False)}), [])
+            self.assertEqual(store.due_followup_candidates(now=now, listings={'1': replace(listing, follow_up_enabled=False)}), [])
+            candidates = store.due_followup_candidates(now=now, listings={'1': listing})
+            self.assertEqual(len(candidates), 1)
+            self.assertTrue(candidates[0]['requires_fresh_verification'])
+            self.assertNotIn('text', candidates[0])
+            with self.assertRaises(ValueError):
+                store.due_followup_candidates(now=datetime(2026, 11, 29, 12, 13), listings={'1': listing})
+            reply = Chat('chat', 'client', chat.messages + (Message('in2', 'in', 'Thanks', '2026-11-29T12:11:00+00:00'),), listing_id='1')
+            store.ingest([reply])
+            self.assertEqual(store.due_followup_candidates(now=now, listings={'1': listing}), [])
+            store.close()
+
     def test_new_outbound_cancels_old_plan_before_replanning(self):
         listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)
         first = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T12:03:00+00:00')), listing_id='1')

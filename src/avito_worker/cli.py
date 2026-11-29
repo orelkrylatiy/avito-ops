@@ -70,6 +70,8 @@ def parser() -> argparse.ArgumentParser:
     sockets.add_argument("--expected-account-name", default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"))
     commands.add_parser("tasks")
     commands.add_parser("followups", help="Show follow-up plan metadata without message text")
+    due = commands.add_parser("followups-due", help="Show due candidates; fresh chat verification still required")
+    due.add_argument("--config", default=os.environ.get("AVITO_LISTING_CONFIG_PATH", ".avito-local/listings.json"))
     followup_draft = commands.add_parser("followup-draft", help="Show one explicitly selected active review draft")
     followup_draft.add_argument("--chat-id", required=True)
     followup_draft.add_argument("--outbound-message-id", required=True)
@@ -118,6 +120,13 @@ async def execute(args: argparse.Namespace) -> None:
         return
     store = Store(Path(args.db))
     try:
+        if args.action == "followups-due":
+            from datetime import UTC, datetime
+            from .listing_config import load_listings
+
+            result = store.due_followup_candidates(now=datetime.now(UTC), listings=load_listings(args.config))
+            print(json.dumps(result, ensure_ascii=False))
+            return
         if args.action == "socket-diagnostics":
             from .socket_diagnostics import observe_sockets
 
