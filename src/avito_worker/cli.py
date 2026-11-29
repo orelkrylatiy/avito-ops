@@ -113,8 +113,10 @@ async def execute(args: argparse.Namespace) -> None:
             ).read_rows()
             result = store.observe_channels(rows, bootstrap=args.action == "list-bootstrap")
             LOGGER.info(
-                "channel_list_scan visible_rows=%d newly_observed_channels=%d scope=visible_rows_only",
+                "channel_list_scan visible_rows=%d newly_observed_channels=%d "
+                "unread_activity_signals=%d scope=visible_rows_only",
                 result["visible_rows"], result["newly_observed_channels"],
+                result["unread_activity_signals"],
             )
             print(json.dumps(result, ensure_ascii=False))
             return

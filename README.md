@@ -12,12 +12,14 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 - Idempotent storage of messages and review tasks (SQLite uniqueness).
 - Distinguish inbound from outbound, never answer your own outgoing message.
 - Read-only CDP connectivity and inbox-state probe against the user's existing Chrome.
-- Read-only list scan records visible channel IDs, row metadata, preview timestamps,
-  and explicit seller delivery/read markers without opening conversations. A channel is
-  reported only as newly observed, not as a confirmed new chat or incoming message.
+- Read-only list scan loads lazily appended list rows by scrolling the page, restores
+  the original scroll position, and never opens conversations. It records channel IDs,
+  preview timestamps, seller receipt markers and a conservative unread signal. The
+  signal requires both `data-read=false` and Avito's `message_unread` preview class;
+  an unread channel is reported as a candidate, never assigned a fabricated message ID.
 - Existing listing Harness and its offline tests.
 
-**Not working yet:** reliable live message ingestion, complete conversation coverage, WebSocket wake-up consumer, Telegram integration, AI composer, sending messages. The list rows do not expose message IDs or reliable sender direction for every preview. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
+**Not working yet:** per-message ingestion/deduplication, full conversation coverage, WebSocket wake-up consumer, Telegram integration, AI composer, sending messages. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
 ## Quickstart: offline
 

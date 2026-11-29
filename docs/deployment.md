@@ -27,9 +27,12 @@ CDP port, Chrome user-data directory, profile directory and expected visible
 account name are used by `list-once`. The worker checks that the running Chrome
 process owns that profile and CDP port. It does not start Chrome or open dialogs.
 Run `list-bootstrap` manually against the intended account before enabling the
-timer; the scan tracks newly observed visible channel IDs only, not confirmed new
-conversations or incoming messages. It is not suitable for unattended use until
-list coverage and unread semantics have been verified.
+timer; the scan reports newly observed visible channel IDs and conservative unread
+preview signals. A signal is an unread channel candidate, not a per-message event.
+The list lazily adds older rows on page scroll. The scanner performs a bounded
+scroll sweep until two passes add no IDs, restores the original scroll position,
+and never opens a row. This proves the currently reachable list ended, not that
+Avito has no server-side pagination or other hidden conversations.
 
 Do not claim automatic recovery from a CAPTCHA or login expiration. Send a human-action alert instead once Telegram exists.
 

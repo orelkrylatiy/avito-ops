@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS observed_channels (
     preview_present INTEGER NOT NULL,
     preview_at TEXT NOT NULL,
     read_state INTEGER,
-    last_sender TEXT NOT NULL CHECK(last_sender IN ('seller','unknown'))
+    last_sender TEXT NOT NULL CHECK(last_sender IN ('seller','unknown')),
+    incoming_unread INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
 """
@@ -126,6 +127,13 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA busy_timeout=10000")
             self.db.executescript(SCHEMA)
+            channel_columns = {
+                row[1] for row in self.db.execute("PRAGMA table_info(observed_channels)")
+            }
+            if "incoming_unread" not in channel_columns:
+                self.db.execute(
+                    "ALTER TABLE observed_channels ADD COLUMN incoming_unread INTEGER NOT NULL DEFAULT 0"
+                )
         except BaseException:
             self.close()
             raise
@@ -235,29 +243,47 @@ class Store:
             raise ValueError("duplicate channel IDs in list snapshot")
         now = utc_now()
         new_channels = 0
+        unread_signals = 0
         with self.db:
             for row in rows:
+                existing = self.db.execute(
+                    "SELECT preview_at,incoming_unread FROM observed_channels WHERE channel_id=?",
+                    (row.channel_id,),
+                ).fetchone()
                 cursor = self.db.execute(
                     "INSERT OR IGNORE INTO observed_channels "
                     "(channel_id,first_seen_at,last_seen_at,peer_title_present,item_title_present,"
-                    "preview_present,preview_at,read_state,last_sender) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "preview_present,preview_at,read_state,last_sender,incoming_unread) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (
                         row.channel_id, now, now, int(row.peer_title_present),
                         int(row.item_title_present), int(row.preview_present), row.preview_at,
                         None if row.read_state is None else int(row.read_state), row.last_sender,
+                        int(row.incoming_unread),
                     ),
                 )
                 if cursor.rowcount:
                     new_channels += 0 if bootstrap else 1
+                    if not bootstrap and row.incoming_unread:
+                        unread_signals += 1
                 else:
+                    was_unread = bool(existing[1]) if existing else False
+                    preview_changed = bool(
+                        existing and row.preview_at and row.preview_at != existing[0]
+                    )
+                    if not bootstrap and row.incoming_unread and (
+                        not was_unread or preview_changed
+                    ):
+                        unread_signals += 1
                     self.db.execute(
                         "UPDATE observed_channels SET last_seen_at=?, peer_title_present=?, "
-                        "item_title_present=?, preview_present=?, preview_at=?, read_state=?, last_sender=? "
+                        "item_title_present=?, preview_present=?, preview_at=?, read_state=?, last_sender=?, incoming_unread=? "
                         "WHERE channel_id=?",
                         (
                             now, int(row.peer_title_present), int(row.item_title_present),
                             int(row.preview_present), row.preview_at,
                             None if row.read_state is None else int(row.read_state), row.last_sender,
+                            int(row.incoming_unread),
                             row.channel_id,
                         ),
                     )
@@ -268,6 +294,11 @@ class Store:
             self.db.execute(
                 "INSERT INTO events(at,kind,detail) VALUES (?,?,?)",
                 (now, "channel_list_bootstrap" if bootstrap else "channel_list_poll",
-                 f"visible_rows={len(rows)} newly_observed_channels={new_channels}"),
+                 f"visible_rows={len(rows)} newly_observed_channels={new_channels} "
+                 f"unread_activity_signals={unread_signals}"),
             )
-        return {"visible_rows": len(rows), "newly_observed_channels": new_channels}
+        return {
+            "visible_rows": len(rows),
+            "newly_observed_channels": new_channels,
+            "unread_activity_signals": unread_signals,
+        }

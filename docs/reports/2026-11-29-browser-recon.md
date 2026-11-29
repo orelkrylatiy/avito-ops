@@ -130,6 +130,73 @@ pinned to `1.60.0`; Humanizer remains pinned to an immutable Git commit. The wor
 checks both imports and the Playwright version before running offline Python and
 Listing Harness tests. No account data or real message text is used.
 
+## Unread preview indicators — 2026-11-29 (passive DOM only)
+
+The rendered list had grown to 40 DOM rows after normal page activity. Comparing
+row metadata showed:
+
+| `data-read` | rows | unread preview class | bold timestamp | strong item title | seller receipt marker |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `false` | 9 | 9 | 9 | 9 | 0 |
+| `true` | 30 | 0 | 0 | 0 | 12 |
+| missing | 1 | 0 | 0 | 0 | 0 |
+
+The consistent Avito `message_unread` class inside the last-preview container plus
+`data-read=false` is stronger evidence of an unread incoming-preview state than
+either signal alone. The adapter now marks an `incoming_unread` candidate only when
+both are present, a preview exists, and no explicit seller receipt marker is present.
+It does not read or store preview text. Rows with a seller `Read`/`Delivered` marker
+are excluded; rows with only one unread indicator remain unclassified.
+
+After a safe page scroll to the bottom, Avito lazily appended rows in batches: unique
+channel routes rose from 40 to 70, then 100, and eventually to 305 while scrolling
+continued. The original scroll position was restored. All 70 rows present before
+the longer sweep retained the same `data-read` values; no dialog was opened. This
+proves the first DOM slice is incomplete and the scanner must not claim global
+coverage. At the current inspection point the DOM contained 305 unique rows, 22
+unread candidates and 282 rows with `data-read=true`; those values are transient
+observations, not a saved customer dataset.
+
+The list tracker now reports `unread_activity_signals` without creating messages or
+reply tasks. It emits on an unread candidate first appearing (after explicit
+bootstrap), or when that unread channel's Avito preview timestamp changes. Repeated
+polls with the same channel/timestamp deduplicate across restart. Equal timestamps
+do not distinguish multiple messages, so the counter means unread-activity signals,
+not a count of incoming messages. A new stable message ID is still unavailable.
+
+`ConversationListReader` now performs a bounded normal page-scroll sweep to let Avito
+append older rows. It merges rows by stable channel ID in memory, requires two
+successive bottom passes with no new IDs, and restores the original window scroll
+position. It never clicks, focuses or opens a row. This establishes a stable end for
+the currently reachable DOM list, not proof against server-side pagination or other
+hidden channels. In the observed pass, previous rows kept their exact `data-read`
+state throughout scroll loading.
+
+Passive WebSocket observation remains non-authoritative: no new event contract was
+established. The DOM signal is the only candidate wake-up source; no socket payload
+is replayed or persisted.
+
+## Bounded scroll-sweep implementation check
+
+The adapter now uses normal page scrolling to let Avito append older conversation
+rows. It merges by channel ID in memory, waits for two bottom passes with no new
+IDs, then restores the user's original scroll position. It never focuses or opens
+a row. A live run took about 24 seconds, swept 597 unique channel rows and restored
+the window to the top. Of those rows, 22 met the combined unread-candidate rule,
+596 exposed a preview, and 283 displayed an explicit seller receipt marker. No
+preview text or channel IDs were printed or saved. This is a stable sweep of the
+currently reachable list, not proof that Avito has no server-side hidden pages.
+
+CI and synthetic tests now cover unread candidate gating, same-timestamp duplicate
+polls, timestamp changes while still unread, new unread channels, grouping by
+channel ID, order changes, bootstrap, SQLite restart and a failed snapshot leaving
+stored state unchanged. They intentionally create no message IDs for list signals.
+
+A further 12-second passive socket attach observed four inbound frames with only
+`id`, `jsonrpc` and `result` envelope keys. There was no `method`, `event` or `topic`
+key. No frame bodies were persisted. WebSocket remains unsuitable as a new-message
+wake-up signal based on this evidence.
+
 To reproduce the current live guard without exposing credentials:
 
 ```bash

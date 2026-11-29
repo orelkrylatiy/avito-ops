@@ -26,6 +26,7 @@ class ConversationPreview:
     preview_at: str
     read_state: bool | None
     last_sender: str
+    incoming_unread: bool = False
 
 
 def normalize_conversation_rows(snapshot: dict[str, Any]) -> list[ConversationPreview]:
@@ -68,6 +69,12 @@ def normalize_conversation_rows(snapshot: dict[str, Any]) -> list[ConversationPr
         sender = row.get("last_sender")
         if sender not in ("seller", "unknown"):
             raise ReconRequired("The conversation row has ambiguous sender evidence.")
+        incoming_unread = (
+            read_state is False
+            and row.get("unread_indicator") is True
+            and sender == "unknown"
+            and row.get("preview_present") is True
+        )
         result.append(
             ConversationPreview(
                 channel_id=channel_id,
@@ -77,6 +84,7 @@ def normalize_conversation_rows(snapshot: dict[str, Any]) -> list[ConversationPr
                 preview_at=preview_at,
                 read_state=read_state,
                 last_sender=sender,
+                incoming_unread=incoming_unread,
             )
         )
     ids = [row.channel_id for row in result]
@@ -120,12 +128,18 @@ _LIST_SNAPSHOT_JS = r"""(expectedAccountName) => {
     const rowId = row.getAttribute('data-id');
     const rawRead = row.getAttribute('data-read');
     const status = [...link.querySelectorAll('[data-marker]')].map((el) => el.getAttribute('data-marker'));
+    const preview = link.querySelector('[data-marker="channels/last-message"]');
+    const previewNodes = preview ? [preview, ...preview.querySelectorAll('*')] : [];
+    const unreadIndicator = previewNodes.some((el) =>
+      String(el.className || '').split(/\s+/).some((name) => name.startsWith('message_unread'))
+    );
     return {
       channel_id: match ? match[1] : '',
       identity_matches: !!match && !!rowId && rowId === match[1],
       peer_title_present: !!link.querySelector('[data-marker="channels/user-title"]'),
       item_title_present: !!link.querySelector('[data-marker="channels/item-title"]'),
-      preview_present: !!link.querySelector('[data-marker="channels/last-message"]'),
+      preview_present: !!preview,
+      unread_indicator: unreadIndicator,
       preview_at: link.querySelector('[data-marker="channels/channel-datetime"]')?.getAttribute('datetime') || '',
       read_state: rawRead === 'true' ? true : rawRead === 'false' ? false : null,
       last_sender: status.some((x) => x === 'icon/messenger-statusRead' || x === 'icon/messenger-statusDelivered') ? 'seller' : 'unknown'
@@ -164,7 +178,36 @@ class ConversationListReader:
                 if len(avito_pages) != 1:
                     raise ReconRequired("Expected exactly one Avito tab in the configured Chrome profile.")
                 page = avito_pages[0]
-                snapshot = await page.evaluate(_LIST_SNAPSHOT_JS, self.expected_account_name)
-                return normalize_conversation_rows(snapshot)
+                original_scroll = await page.evaluate("() => window.scrollY")
+                collected: dict[str, ConversationPreview] = {}
+                stable_bottom_passes = 0
+                try:
+                    # Avito lazily appends old rows as the page scrolls. This uses
+                    # ordinary page scrolling only; it never focuses or opens rows.
+                    for _ in range(100):
+                        snapshot = await page.evaluate(
+                            _LIST_SNAPSHOT_JS, self.expected_account_name
+                        )
+                        current = normalize_conversation_rows(snapshot)
+                        unseen = {row.channel_id for row in current} - collected.keys()
+                        for row in current:
+                            collected[row.channel_id] = row
+                        stable_bottom_passes = 0 if unseen else stable_bottom_passes + 1
+                        if stable_bottom_passes >= 2:
+                            break
+                        await page.evaluate(
+                            "() => window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})"
+                        )
+                        await page.wait_for_timeout(750)
+                    else:
+                        raise ReconRequired(
+                            "The conversation list kept loading; a stable sweep was not reached."
+                        )
+                finally:
+                    await page.evaluate(
+                        "(y) => window.scrollTo({top: y, behavior: 'instant'})",
+                        original_scroll,
+                    )
+                return list(collected.values())
             finally:
                 await browser.close()

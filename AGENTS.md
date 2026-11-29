@@ -23,10 +23,11 @@ Retain **Listing Harness** as a separate assisted workflow for preparing, creati
 - The adapter must verify authenticated account, correct Avito origin, loaded conversations, stable chat/message identity, incoming/outgoing direction, and ordering. If any is ambiguous -> `ReconRequired`.
 - Never use DOM list index as a persistent chat/message ID. Do not treat unread count as source of truth: opening a chat may mark it read.
 - The list-only observer may record visible stable channel IDs and non-content preview
-  metadata. Label these as `newly observed`, never as a confirmed new chat or incoming
-  message: virtualization/coverage is unverified, and `data-read=false` semantics are
-  not proven. Only explicit `messenger-statusRead`/`Delivered` markers identify a seller
-  last message; missing markers mean unknown direction.
+  metadata. Label unseen IDs as `newly observed`, not confirmed new chats, because list
+  coverage is incomplete. A combined `data-read=false` + preview `message_unread` class
+  + no seller receipt marker is an `incoming_unread` candidate. Do not infer a message
+  ID or count from it. `messenger-statusRead`/`Delivered` identify seller-side last
+  messages; missing markers alone mean unknown direction.
 - Never use preview text, row position, grouping, DOM order or timestamps to synthesize
   message IDs. WebSocket frames may become wake-up hints only after a stable event is
   observed; never replay private requests or persist auth/frame payloads.

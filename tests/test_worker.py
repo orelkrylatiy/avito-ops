@@ -64,22 +64,26 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.run_reader("inbox-new.json", bootstrap=True)
 
-    def preview(self, channel_id, *, read_state=False, preview_at="2026-11-29T10:00:00Z"):
+    def preview(
+        self, channel_id, *, read_state=False, preview_at="2026-11-29T10:00:00Z",
+        incoming_unread=False,
+    ):
         return ConversationPreview(
-            channel_id, True, True, True, preview_at, read_state, "unknown"
+            channel_id, True, True, True, preview_at, read_state, "unknown",
+            incoming_unread,
         )
 
     def test_channel_bootstrap_deduplicates_and_ignores_reordering(self):
         first = [self.preview("channel-a"), self.preview("channel-b")]
         self.assertEqual(self.store.observe_channels(first, bootstrap=True), {
-            "visible_rows": 2, "newly_observed_channels": 0
+            "visible_rows": 2, "newly_observed_channels": 0, "unread_activity_signals": 0
         })
         reordered = [self.preview("channel-b"), self.preview("channel-a")]
         self.assertEqual(self.store.observe_channels(reordered), {
-            "visible_rows": 2, "newly_observed_channels": 0
+            "visible_rows": 2, "newly_observed_channels": 0, "unread_activity_signals": 0
         })
         self.assertEqual(self.store.observe_channels(reordered), {
-            "visible_rows": 2, "newly_observed_channels": 0
+            "visible_rows": 2, "newly_observed_channels": 0, "unread_activity_signals": 0
         })
 
     def test_channel_grouping_and_identical_previews_never_create_message_ids(self):
@@ -88,7 +92,7 @@ class WorkerTest(unittest.TestCase):
         rows = [self.preview("channel-a"), self.preview("channel-b")]
         self.store.observe_channels(rows, bootstrap=True)
         self.assertEqual(self.store.observe_channels(rows), {
-            "visible_rows": 2, "newly_observed_channels": 0
+            "visible_rows": 2, "newly_observed_channels": 0, "unread_activity_signals": 0
         })
         count = self.store.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
         self.assertEqual(count, 0)
@@ -113,10 +117,10 @@ class WorkerTest(unittest.TestCase):
         self.store = Store(db_path)
         self.assertEqual(self.store.observe_channels([
             self.preview("channel-b"), self.preview("channel-a")
-        ]), {"visible_rows": 2, "newly_observed_channels": 1})
+        ]), {"visible_rows": 2, "newly_observed_channels": 1, "unread_activity_signals": 0})
         self.assertEqual(self.store.observe_channels([
             self.preview("channel-b"), self.preview("channel-a")
-        ]), {"visible_rows": 2, "newly_observed_channels": 0})
+        ]), {"visible_rows": 2, "newly_observed_channels": 0, "unread_activity_signals": 0})
 
     def test_live_list_rows_require_stable_ids_and_preserve_unknown_sender(self):
         snapshot = {
@@ -132,6 +136,21 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(row.channel_id, "stable-id")
         self.assertIs(row.read_state, False)
         self.assertEqual(row.last_sender, "unknown")
+        self.assertFalse(row.incoming_unread, "data-read alone must not assert incoming")
+        unread = normalize_conversation_rows(snapshot | {"rows": [
+            snapshot["rows"][0] | {"unread_indicator": True}
+        ]})[0]
+        self.assertTrue(unread.incoming_unread)
+        no_preview = normalize_conversation_rows(snapshot | {"rows": [
+            snapshot["rows"][0] | {"unread_indicator": True, "preview_present": False}
+        ]})[0]
+        self.assertFalse(no_preview.incoming_unread)
+        outgoing = normalize_conversation_rows(snapshot | {"rows": [
+            snapshot["rows"][0] | {
+                "unread_indicator": True, "last_sender": "seller"
+            }
+        ]})[0]
+        self.assertFalse(outgoing.incoming_unread)
         with self.assertRaisesRegex(ReconRequired, "stable channel ID"):
             normalize_conversation_rows(snapshot | {"rows": [{"channel_id": "", "identity_matches": False}]})
         with self.assertRaisesRegex(ReconRequired, "duplicate channel"):
@@ -144,6 +163,39 @@ class WorkerTest(unittest.TestCase):
             ]})
         with self.assertRaisesRegex(ReconRequired, "not explicitly shown"):
             normalize_conversation_rows(snapshot | {"rows": []})
+
+    def test_unread_channel_signals_dedupe_and_timestamp_change_after_restart(self):
+        t1 = "2026-11-29T10:00:00Z"
+        t2 = "2026-11-29T10:00:01Z"
+        self.store.observe_channels([self.preview("channel-a", preview_at=t1)], bootstrap=True)
+        unread1 = self.preview("channel-a", read_state=False, preview_at=t1, incoming_unread=True)
+        self.assertEqual(self.store.observe_channels([unread1])["unread_activity_signals"], 1)
+        self.assertEqual(self.store.observe_channels([unread1])["unread_activity_signals"], 0)
+        unread2 = self.preview("channel-a", read_state=False, preview_at=t2, incoming_unread=True)
+        self.assertEqual(self.store.observe_channels([unread2])["unread_activity_signals"], 1)
+        db_path = self.store.path
+        self.store.close()
+        self.store = Store(db_path)
+        self.assertEqual(self.store.observe_channels([unread2])["unread_activity_signals"], 0)
+
+    def test_new_unread_channel_is_a_signal_without_message_id(self):
+        self.store.observe_channels([self.preview("channel-old")], bootstrap=True)
+        row = self.preview(
+            "channel-new", read_state=False, incoming_unread=True
+        )
+        result = self.store.observe_channels([row])
+        self.assertEqual(result["newly_observed_channels"], 1)
+        self.assertEqual(result["unread_activity_signals"], 1)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
+
+    def test_unread_preview_same_timestamp_is_not_guessed_as_a_second_message(self):
+        t1 = "2026-11-29T10:00:00Z"
+        self.store.observe_channels([self.preview("channel-a", preview_at=t1)], bootstrap=True)
+        row = self.preview("channel-a", read_state=False, preview_at=t1, incoming_unread=True)
+        self.assertEqual(self.store.observe_channels([row])["unread_activity_signals"], 1)
+        # Repeated text or position cannot manufacture a second message identity.
+        self.assertEqual(self.store.observe_channels([row])["unread_activity_signals"], 0)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
 
     def test_outgoing_last_does_not_trigger_draft(self):
         self.run_reader("inbox-initial.json", bootstrap=True)
