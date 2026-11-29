@@ -97,9 +97,13 @@ cookies, tokens or CAPTCHA answers.
 
 ## Sales Engine / Humanizer contract
 
-Business policy belongs to project-owned `sales_engine.py`. Humanizer only
-writes text for a prepared SalesPlan. Do not move price, discount, scheduling,
-contact or follow-up decisions into the model.
+The Sales Engine owns deterministic state, validation, offer constraints and
+stable action IDs only. Human-readable selling strategy is loaded from the
+private shared sales-playbook file; niche positioning and approved facts are
+loaded from the selected private persona JSON. Do not hardcode sales scripts,
+persona facts or account-specific copy in sales_engine.py. Humanizer only writes
+text for the prepared SalesPlan and must not decide price, discount, scheduling,
+contact or follow-up eligibility.
 
 The planned default is one generation call, not a second LLM call solely for
 memory. A future structured response may contain `reply` plus a validated
