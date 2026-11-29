@@ -8,9 +8,9 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 ## What is actually working now
 
 - Python CLI with reproducible offline fixture ingestion.
-- Explicit initial history bootstrap to avoid responding to old messages.
-- Idempotent storage of messages and review tasks (SQLite uniqueness).
-- Distinguish inbound from outbound, never answer your own outgoing message.
+- Fixture-backed bootstrap semantics: the initial historical snapshot creates no lead tasks.
+- SQLite uniqueness and transactional ingestion prevent duplicate fixture messages/tasks.
+- Typed inbound/outbound message contracts prevent fixture processing from treating seller replies as new leads.
 - Read-only CDP connectivity and inbox-state probe against the user's existing Chrome.
 - Read-only list scan loads lazily appended list rows by scrolling the page, restores
   the original scroll position, and never opens conversations. It records channel IDs,
@@ -21,6 +21,10 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 - Synthetic-only Sales Engine -> Humanizer pipeline: Avito Ops owns the sales decision,
   offer rules, per-chat state and Sales Playbook. Humanizer receives the prepared plan,
   approved context, voice profile and conversation, then generates text through a provider.
+
+The fixture/SQLite guarantees above are not proof of live Avito message ingestion.
+The current non-empty live inbox still fails the reader's completeness and
+per-message identity checks; no live history is imported.
 
 **Not working yet:** live per-message ingestion/deduplication, verified full conversation history, WebSocket wake-up consumer, Telegram integration, live AI reply generation and automatic replies. A separate manual one-shot test sender is available only for an explicitly allowlisted test conversation; it is not connected to lead processing or Humanizer. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
