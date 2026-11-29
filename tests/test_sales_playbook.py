@@ -288,7 +288,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["mode"], "synthetic")
         self.assertEqual(result["provider"], "mock")
-        self.assertEqual(result["text"], "Стоимость 2200 ₽. Первое пробное занятие бесплатное.")
+        self.assertEqual(result["text"], "Стоимость 1234 ₽. Первое пробное занятие бесплатное.")
         self.assertFalse(result["sent"])
 
 
