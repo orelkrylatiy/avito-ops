@@ -144,6 +144,9 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA busy_timeout=10000")
             self.db.executescript(SCHEMA)
+            chat_columns = {row[1] for row in self.db.execute("PRAGMA table_info(chats)")}
+            if "last_observed_message_id" not in chat_columns:
+                self.db.execute("ALTER TABLE chats ADD COLUMN last_observed_message_id TEXT")
             channel_columns = {
                 row[1] for row in self.db.execute("PRAGMA table_info(observed_channels)")
             }
@@ -167,16 +170,23 @@ class Store:
             return False
         with self.db:
             row = self.db.execute(
-                "SELECT m.sent_at, c.listing_id FROM messages m JOIN chats c ON c.chat_id=m.chat_id "
+                "SELECT m.sent_at, c.listing_id, c.last_observed_message_id FROM messages m JOIN chats c ON c.chat_id=m.chat_id "
                 "WHERE m.chat_id=? AND m.message_id=? AND m.direction='out'",
                 (chat_id, outbound_message_id),
             ).fetchone()
-            if not row or row[1] != listing.id:
+            if not row or row[1] != listing.id or row[2] != outbound_message_id:
+                return False
+            if not self.db.execute(
+                "SELECT 1 FROM messages WHERE chat_id=? AND direction='in' LIMIT 1", (chat_id,)
+            ).fetchone():
                 return False
             try:
                 sent_at = datetime.fromisoformat(row[0])
                 due = schedule_followup(sent_at, listing.follow_up_delay_minutes,
-                                        timezone=listing.timezone)
+                                        timezone=listing.quiet_hours_timezone,
+                                        quiet_start=listing.quiet_hours_start,
+                                        quiet_end=listing.quiet_hours_end,
+                                        quiet_enabled=listing.quiet_hours_enabled)
             except (ValueError, TypeError):
                 return False
             cursor = self.db.execute(
@@ -194,6 +204,17 @@ class Store:
                 (chat_id,),
             ).rowcount
 
+    def followup_plans(self) -> list[dict[str, object]]:
+        """Return metadata only, including whether a review draft exists."""
+        rows = self.db.execute(
+            "SELECT p.chat_id,p.outbound_message_id,p.listing_id,p.scheduled_at_utc,p.status, "
+            "EXISTS(SELECT 1 FROM followup_drafts d WHERE d.chat_id=p.chat_id "
+            "AND d.outbound_message_id=p.outbound_message_id) "
+            "FROM followup_plans p ORDER BY p.scheduled_at_utc LIMIT 100"
+        ).fetchall()
+        keys = ('chat_id', 'outbound_message_id', 'listing_id', 'scheduled_at_utc', 'status', 'has_draft')
+        return [dict(zip(keys, row)) for row in rows]
+
     def save_followup_draft(self, *, chat_id: str, outbound_message_id: str,
                             listing_id: str, now: datetime, text: str) -> bool:
         """Save a review-only draft for a due, still-pending plan, once."""
@@ -207,7 +228,9 @@ class Store:
                 "INSERT OR IGNORE INTO followup_drafts(chat_id,outbound_message_id,text,created_at_utc) "
                 "SELECT chat_id,outbound_message_id,?,? FROM followup_plans "
                 "WHERE chat_id=? AND outbound_message_id=? AND listing_id=? "
-                "AND status='pending' AND scheduled_at_utc<=?",
+                "AND status='pending' AND scheduled_at_utc<=? "
+                "AND EXISTS(SELECT 1 FROM chats c WHERE c.chat_id=followup_plans.chat_id "
+                "AND c.listing_id=followup_plans.listing_id AND c.last_observed_message_id=followup_plans.outbound_message_id)",
                 (text, now_utc, chat_id, outbound_message_id, listing_id, now_utc),
             )
             return cursor.rowcount == 1
@@ -247,6 +270,10 @@ class Store:
                     "INSERT INTO chats(chat_id,title,listing_id,observed_at) VALUES (?,?,?,?) "
                     "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, listing_id=excluded.listing_id, observed_at=excluded.observed_at",
                     (chat.chat_id, chat.title, chat.listing_id, now),
+                )
+                self.db.execute(
+                    "UPDATE chats SET last_observed_message_id=? WHERE chat_id=?",
+                    (chat.messages[-1].message_id if chat.messages else None, chat.chat_id),
                 )
                 fresh_ids: set[str] = set()
                 for msg in chat.messages:

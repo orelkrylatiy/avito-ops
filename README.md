@@ -139,8 +139,10 @@ when a fresh incoming message is ingested. `prepare_due_draft` can generate and
 save one review-only draft from a caller-supplied, freshly verified complete
 snapshot; the caller must check refusals, opt-outs and manual-review status.
 This is a building block, not a running follow-up engine: no live scheduler calls it.
-Per-listing quiet-hours configuration and automatic eligibility assessment are not
-implemented. No live message IDs or complete histories have been established,
+Per-listing quiet-hours are applied when a plan is created; automatic eligibility
+assessment is not implemented. `avito-worker followups` lists stored plan metadata
+without message text. See `docs/examples/listings.example.json` for the config format.
+No live message IDs or complete histories have been established,
 so do not use list-only observations as evidence for scheduling or sending.
 
 Synthetic provider check (never use real customer conversations in this command):

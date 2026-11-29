@@ -5,12 +5,16 @@ from zoneinfo import ZoneInfo
 
 def schedule_followup(sent_at: datetime, delay_minutes: int = 10, *,
                       quiet_start: time = time(22), quiet_end: time = time(9),
-                      timezone: str = "Europe/Moscow") -> datetime:
+                      timezone: str = "Europe/Moscow", quiet_enabled: bool = True) -> datetime:
     """Calculate UTC due time from a confirmed, timezone-aware outbound time."""
     if sent_at.tzinfo is None or sent_at.utcoffset() is None:
         raise ValueError("confirmed outbound time must include a timezone")
     if type(delay_minutes) is not int or delay_minutes < 0:
         raise ValueError("delay must be a non-negative integer")
+    if type(quiet_enabled) is not bool:
+        raise ValueError("quiet_enabled must be boolean")
+    if not quiet_enabled:
+        return sent_at.astimezone(UTC) + timedelta(minutes=delay_minutes)
     if quiet_start.tzinfo or quiet_end.tzinfo or quiet_start == quiet_end:
         raise ValueError("invalid quiet hours")
     zone = ZoneInfo(timezone)
@@ -46,6 +50,8 @@ def prepare_due_draft(store, listing, chat, provider, *, now: datetime,
     due = store.db.execute(
         "SELECT 1 FROM followup_plans p WHERE p.chat_id=? AND p.outbound_message_id=? "
         "AND p.listing_id=? AND p.status='pending' AND p.scheduled_at_utc<=? "
+        "AND EXISTS (SELECT 1 FROM chats c WHERE c.chat_id=p.chat_id AND c.listing_id=p.listing_id "
+        "AND c.last_observed_message_id=p.outbound_message_id) "
         "AND NOT EXISTS (SELECT 1 FROM followup_drafts d WHERE d.chat_id=p.chat_id AND d.outbound_message_id=p.outbound_message_id)",
         (chat.chat_id, outbound, listing.id, now.astimezone(UTC).isoformat()),
     ).fetchone()

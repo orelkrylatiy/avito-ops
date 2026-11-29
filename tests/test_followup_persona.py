@@ -22,13 +22,16 @@ class FollowupPersonaTests(unittest.TestCase):
             "facts": {"teacher": "Anna", "subject": "Slovak"},
             "business_rules": ["Не обещать свободное время"],
             "voice_examples": ["Dobrý deň, ako vám môžem pomôcť?"],
-            "automation": {"follow_up": {"enabled": True, "delay_minutes": 10}},
+            "automation": {"follow_up": {"enabled": True, "delay_minutes": 10,
+                "quiet_hours": {"enabled": True, "start": "21:00", "end": "10:00", "timezone": "Europe/Moscow"}}},
         }]}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "listings.json"
             path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
             listing = load_listings(path)["123"]
         request = build_followup_request(listing, [("user", "Chcem sa učiť."), ("assistant", "Dobrý deň!")])
+        self.assertEqual(listing.quiet_hours_start.hour, 21)
+        self.assertEqual(listing.quiet_hours_end.hour, 10)
         self.assertEqual(request.message_type.value, "follow_up")
         self.assertEqual(request.language, "sk")
         self.assertEqual(request.profile, "slovak-tutor")

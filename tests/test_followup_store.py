@@ -10,6 +10,19 @@ from avito_worker.followup import prepare_due_draft
 
 
 class FollowupStoreTests(unittest.TestCase):
+    def test_listing_quiet_hours_are_applied_to_plan(self):
+        from datetime import time
+        listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Asia/Almaty',
+                          follow_up_enabled=True, quiet_hours_start=time(21),
+                          quiet_hours_end=time(10), quiet_hours_timezone='Europe/Moscow')
+        chat = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T17:50:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T17:55:00+00:00')), listing_id='1')
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            store.ingest([chat], bootstrap=True)
+            self.assertTrue(store.plan_followup(chat_id='chat', listing=listing, outbound_message_id='out1', history_complete=True, latest_message_id='out1', eligible=True))
+            self.assertEqual(store.db.execute('SELECT scheduled_at_utc FROM followup_plans').fetchone()[0], '2026-11-30T07:00:00+00:00')
+            store.close()
+
     def test_due_draft_uses_persona_once(self):
         from humanizer_framework import MockProvider
         listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Europe/Moscow', facts={'subject': 'Slovak'}, follow_up_enabled=True)
@@ -50,4 +63,5 @@ class FollowupStoreTests(unittest.TestCase):
             store.ingest([updated])
             self.assertEqual(store.db.execute('SELECT status FROM followup_plans').fetchone()[0], 'cancelled')
             self.assertFalse(store.plan_followup(**args))
+            self.assertEqual(store.followup_plans()[0]['status'], 'cancelled')
             store.close()

@@ -63,6 +63,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("telegram-dry-run")
     commands.add_parser("open-messenger")
     commands.add_parser("tasks")
+    commands.add_parser("followups", help="Show follow-up plan metadata without message text")
     return p
 
 
@@ -107,6 +108,9 @@ async def execute(args: argparse.Namespace) -> None:
         return
     store = Store(Path(args.db))
     try:
+        if args.action == "followups":
+            print(json.dumps(store.followup_plans(), ensure_ascii=False))
+            return
         if args.action in ("list-bootstrap", "list-once"):
             cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
             if not cdp_url:

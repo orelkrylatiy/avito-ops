@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -21,6 +22,10 @@ class Listing:
     voice_examples: tuple[str, ...] = ()
     follow_up_enabled: bool = False
     follow_up_delay_minutes: int = 10
+    quiet_hours_enabled: bool = True
+    quiet_hours_start: time = time(22)
+    quiet_hours_end: time = time(9)
+    quiet_hours_timezone: str = "Europe/Moscow"
 
 
 def load_listings(path: str | Path) -> dict[str, Listing]:
@@ -50,9 +55,23 @@ def load_listings(path: str | Path) -> dict[str, Listing]:
         follow = automation.get("follow_up", {})
         if not isinstance(follow, dict) or type(follow.get("enabled", False)) is not bool or type(follow.get("delay_minutes", 10)) is not int or follow.get("delay_minutes", 10) < 0:
             raise ValueError("invalid follow-up settings")
+        quiet = follow.get("quiet_hours", {})
+        if not isinstance(quiet, dict) or type(quiet.get("enabled", True)) is not bool:
+            raise ValueError("invalid quiet hours")
+        try:
+            quiet_start = time.fromisoformat(quiet.get("start", "22:00"))
+            quiet_end = time.fromisoformat(quiet.get("end", "09:00"))
+            quiet_timezone = quiet.get("timezone", "Europe/Moscow")
+            ZoneInfo(quiet_timezone)
+        except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("invalid quiet hours") from exc
+        if quiet_start.tzinfo or quiet_end.tzinfo or quiet_start == quiet_end:
+            raise ValueError("invalid quiet hours")
         listing = Listing(**{k: item[k] for k in (*fields, "enabled")}, domain=domain,
                           facts=facts, business_rules=tuple(rules), voice_examples=tuple(examples),
-                          follow_up_enabled=follow.get("enabled", False), follow_up_delay_minutes=follow.get("delay_minutes", 10))
+                          follow_up_enabled=follow.get("enabled", False), follow_up_delay_minutes=follow.get("delay_minutes", 10),
+                          quiet_hours_enabled=quiet.get("enabled", True), quiet_hours_start=quiet_start,
+                          quiet_hours_end=quiet_end, quiet_hours_timezone=quiet_timezone)
         if listing.id in result:
             raise ValueError("duplicate listing ID")
         result[listing.id] = listing

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "listings": [
+    {
+      "id": "REPLACE_WITH_VERIFIED_LISTING_ID",
+      "name": "Пример: словацкий язык",
+      "enabled": false,
+      "language": "sk",
+      "humanizer_profile": "slovak-tutor",
+      "domain": "tutoring",
+      "timezone": "Europe/Moscow",
+      "facts": {},
+      "business_rules": [],
+      "voice_examples": [],
+      "automation": {
+        "follow_up": {
+          "enabled": false,
+          "delay_minutes": 10,
+          "quiet_hours": {"enabled": true, "start": "22:00", "end": "09:00", "timezone": "Europe/Moscow"}
+        }
+      }
+    }
+  ]
+}
