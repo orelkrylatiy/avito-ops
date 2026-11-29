@@ -134,7 +134,10 @@ Stop `list-watch` and any other Worker process using the same SQLite database
 before running either command: the database has a single-instance lock. Keep the
 Listing Harness closed as well because both workflows use the same Chrome profile.
 
-Opening a conversation can mark it read. First inspect the UI without sending:
+Opening a conversation can mark it read. First inspect the UI without sending.
+**Stop `./scripts/run-worker.sh` with Ctrl+C before running either command below**:
+the watcher and the one-shot commands share the same SQLite single-instance lock
+and Chrome profile. Do not run them concurrently.
 
 ```bash
 set -a; source .env.local; set +a
