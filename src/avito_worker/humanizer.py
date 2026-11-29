@@ -104,3 +104,42 @@ def build_followup_request(listing, conversation):
         ],
         voice=VoiceProfile(id=listing.humanizer_profile, examples=list(listing.voice_examples)),
     )
+
+
+def generate_followup(listing, conversation, provider):
+    """Generate a review-only draft with an explicitly selected provider."""
+    from humanizer_framework import CommunicationFramework
+
+    request = build_followup_request(listing, conversation)
+    result = CommunicationFramework(provider=provider, provider_attempts=1,
+                                    retry_delay_seconds=0).generate(request)
+    if not result.valid or not str(result).strip():
+        raise ValueError("Humanizer returned an invalid follow-up")
+    return str(result)
+
+
+def run_followup_synthetic(path, *, model=None):
+    """Exercise persona and provider using a caller-supplied synthetic fixture."""
+    import tempfile
+    from humanizer_framework import MockProvider, OpenCodeCLIProvider
+    from .listing_config import load_listings
+
+    os.environ["HUMANIZER_TELEMETRY"] = "0"
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or set(payload) != {"listing", "conversation", "mock_output"}:
+        raise ValueError("invalid synthetic follow-up fixture")
+    with tempfile.TemporaryDirectory() as directory:
+        config = Path(directory) / "listings.json"
+        config.write_text(json.dumps({"schema_version": 1, "listings": [payload["listing"]]}, ensure_ascii=False), encoding="utf-8")
+        listings = load_listings(config)
+    listing = next(iter(listings.values()))
+    if not isinstance(payload["conversation"], list):
+        raise ValueError("invalid synthetic conversation")
+    conversation = []
+    for item in payload["conversation"]:
+        if not isinstance(item, dict) or set(item) != {"role", "content"}:
+            raise ValueError("invalid synthetic message")
+        conversation.append((item["role"], item["content"]))
+    provider = OpenCodeCLIProvider(model=model, timeout_seconds=90) if model else MockProvider(payload["mock_output"])
+    text = generate_followup(listing, conversation, provider)
+    return {"status": "ok", "provider": provider.name, "text": text, "sent": False}

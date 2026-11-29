@@ -27,3 +27,32 @@ def schedule_followup(sent_at: datetime, delay_minutes: int = 10, *,
             raise ValueError("quiet-hours end is ambiguous or nonexistent")
         due = local_end
     return due.astimezone(UTC)
+
+
+def prepare_due_draft(store, listing, chat, provider, *, now: datetime,
+                      history_complete: bool, eligible: bool) -> bool:
+    """Generate once for a due plan after caller verifies a fresh complete snapshot.
+
+    The caller must verify opt-out, refusal, routing and manual-review state.
+    This function neither sends nor approves a draft.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    if (history_complete is not True or eligible is not True or not listing.enabled
+            or not listing.follow_up_enabled or chat.listing_id != listing.id
+            or not chat.messages or chat.messages[-1].direction != 'out'):
+        return False
+    outbound = chat.messages[-1].message_id
+    due = store.db.execute(
+        "SELECT 1 FROM followup_plans p WHERE p.chat_id=? AND p.outbound_message_id=? "
+        "AND p.listing_id=? AND p.status='pending' AND p.scheduled_at_utc<=? "
+        "AND NOT EXISTS (SELECT 1 FROM followup_drafts d WHERE d.chat_id=p.chat_id AND d.outbound_message_id=p.outbound_message_id)",
+        (chat.chat_id, outbound, listing.id, now.astimezone(UTC).isoformat()),
+    ).fetchone()
+    if not due:
+        return False
+    from .humanizer import generate_followup
+    conversation = [('user' if msg.direction == 'in' else 'assistant', msg.text) for msg in chat.messages]
+    text = generate_followup(listing, conversation, provider)
+    return store.save_followup_draft(chat_id=chat.chat_id, outbound_message_id=outbound,
+                                     listing_id=listing.id, now=now, text=text)

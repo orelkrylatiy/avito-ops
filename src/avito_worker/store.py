@@ -69,6 +69,14 @@ CREATE TABLE IF NOT EXISTS followup_plans (
     PRIMARY KEY (chat_id, outbound_message_id),
     FOREIGN KEY (chat_id, outbound_message_id) REFERENCES messages(chat_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS followup_drafts (
+    chat_id TEXT NOT NULL,
+    outbound_message_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    PRIMARY KEY (chat_id, outbound_message_id),
+    FOREIGN KEY (chat_id, outbound_message_id) REFERENCES followup_plans(chat_id, outbound_message_id)
+);
 CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
 """
 
@@ -185,6 +193,24 @@ class Store:
                 "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
                 (chat_id,),
             ).rowcount
+
+    def save_followup_draft(self, *, chat_id: str, outbound_message_id: str,
+                            listing_id: str, now: datetime, text: str) -> bool:
+        """Save a review-only draft for a due, still-pending plan, once."""
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("draft text required")
+        now_utc = now.astimezone(UTC).isoformat()
+        with self.db:
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO followup_drafts(chat_id,outbound_message_id,text,created_at_utc) "
+                "SELECT chat_id,outbound_message_id,?,? FROM followup_plans "
+                "WHERE chat_id=? AND outbound_message_id=? AND listing_id=? "
+                "AND status='pending' AND scheduled_at_utc<=?",
+                (text, now_utc, chat_id, outbound_message_id, listing_id, now_utc),
+            )
+            return cursor.rowcount == 1
 
     def close(self) -> None:
         if self.db is not None:

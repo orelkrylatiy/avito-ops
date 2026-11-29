@@ -1,0 +1,16 @@
+{
+  "listing": {
+    "id": "synthetic-slovak", "name": "Словацкий язык (пример)",
+    "language": "sk", "humanizer_profile": "synthetic-slovak-tutor",
+    "enabled": true, "timezone": "Europe/Moscow", "domain": "tutoring",
+    "facts": {"subject": "словацкий язык", "teacher": "Анна (вымышленный пример)"},
+    "business_rules": ["Не называть цены и не обещать свободное время"],
+    "voice_examples": ["Dobrý deň, rada vám pomôžem so slovenčinou."],
+    "automation": {"follow_up": {"enabled": true, "delay_minutes": 10}}
+  },
+  "conversation": [
+    {"role": "user", "content": "Dobrý deň, mám záujem o slovenčinu."},
+    {"role": "assistant", "content": "Dobrý deň, rada vám pomôžem so slovenčinou."}
+  ],
+  "mock_output": "Dobrý deň, rada nadviažem na našu konverzáciu o slovenčine."
+}

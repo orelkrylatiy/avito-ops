@@ -8,6 +8,13 @@ from avito_worker.listing_config import load_listings
 
 
 class FollowupPersonaTests(unittest.TestCase):
+    def test_synthetic_mock_generation(self):
+        from avito_worker.humanizer import run_followup_synthetic
+        result = run_followup_synthetic(Path(__file__).parent / 'fixtures' / 'followup-synthetic.json')
+        self.assertEqual(result['status'], 'ok')
+        self.assertFalse(result['sent'])
+        self.assertIn('slovenčine', result['text'])
+
     def test_config_and_persona_context(self):
         config = {"schema_version": 1, "listings": [{
             "id": "123", "name": "Словацкий", "language": "sk", "enabled": True,

@@ -1,13 +1,32 @@
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 
 from avito_worker.listing_config import Listing
 from avito_worker.models import Chat, Message
 from avito_worker.store import Store
+from avito_worker.followup import prepare_due_draft
 
 
 class FollowupStoreTests(unittest.TestCase):
+    def test_due_draft_uses_persona_once(self):
+        from humanizer_framework import MockProvider
+        listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Europe/Moscow', facts={'subject': 'Slovak'}, follow_up_enabled=True)
+        chat = Chat('chat', 'client', (Message('in1', 'in', 'Dobrý deň', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Dobrý deň', '2026-11-29T12:03:00+00:00')), listing_id='1')
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            store.ingest([chat], bootstrap=True)
+            store.plan_followup(chat_id='chat', listing=listing, outbound_message_id='out1', history_complete=True, latest_message_id='out1', eligible=True)
+            provider = MockProvider('Dobrý deň, rada nadviažem na našu konverzáciu.')
+            args = dict(now=datetime(2026, 11, 29, 12, 13, tzinfo=UTC), history_complete=True, eligible=True)
+            self.assertFalse(prepare_due_draft(store, listing, chat, provider, **(args | {'eligible': False})))
+            self.assertTrue(prepare_due_draft(store, listing, chat, provider, **args))
+            self.assertFalse(prepare_due_draft(store, listing, chat, provider, **args))
+            self.assertEqual(len(provider.calls), 1)
+            self.assertEqual(store.db.execute('SELECT COUNT(*) FROM followup_drafts').fetchone()[0], 1)
+            store.close()
+
     def test_deduplicates_after_restart_and_cancels_on_inbound(self):
         listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Europe/Moscow', follow_up_enabled=True)
         first = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T12:03:00+00:00')), listing_id='1')
@@ -20,6 +39,10 @@ class FollowupStoreTests(unittest.TestCase):
             self.assertTrue(store.plan_followup(**args))
             self.assertFalse(store.plan_followup(**args))
             self.assertEqual(store.db.execute('SELECT scheduled_at_utc FROM followup_plans').fetchone()[0], '2026-11-29T12:13:00+00:00')
+            draft_args = dict(chat_id='chat', outbound_message_id='out1', listing_id='1', text='Синтетический черновик')
+            self.assertFalse(store.save_followup_draft(**draft_args, now=datetime(2026, 11, 29, 12, 12, tzinfo=UTC)))
+            self.assertTrue(store.save_followup_draft(**draft_args, now=datetime(2026, 11, 29, 12, 13, tzinfo=UTC)))
+            self.assertFalse(store.save_followup_draft(**draft_args, now=datetime(2026, 11, 29, 12, 13, tzinfo=UTC)))
             store.close()
             store = Store(path)
             self.assertFalse(store.plan_followup(**args))

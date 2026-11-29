@@ -57,6 +57,9 @@ def parser() -> argparse.ArgumentParser:
     humanizer.add_argument(
         "--fixture", required=True, help="Synthetic conversation fixture"
     )
+    followup = commands.add_parser("followup-synthetic")
+    followup.add_argument("--fixture", required=True, help="Synthetic data only; may be sent to a model provider")
+    followup.add_argument("--opencode-model", help="Explicit OpenCode provider/model; omit for mock")
     commands.add_parser("telegram-dry-run")
     commands.add_parser("open-messenger")
     commands.add_parser("tasks")
@@ -64,6 +67,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 async def execute(args: argparse.Namespace) -> None:
+    if args.action == "followup-synthetic":
+        from .humanizer import run_followup_synthetic
+
+        print(json.dumps(run_followup_synthetic(args.fixture, model=args.opencode_model), ensure_ascii=False))
+        return
     if args.action == "humanizer-dry-run":
         from .humanizer import run_fixture_dry_run
 
