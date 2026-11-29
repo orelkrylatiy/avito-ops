@@ -1,0 +1,14 @@
+{
+  "chats": [
+    {
+      "id": "demo-chat-1",
+      "title": "Synthetic student",
+      "listing_id": "demo-listing-1",
+      "messages": [
+        {"id": "demo-msg-1", "direction": "in", "text": "Здравствуйте, интересует словацкий язык.", "at": "2026-01-01T10:00:00Z"},
+        {"id": "demo-msg-2", "direction": "out", "text": "Здравствуйте! Уточните вашу цель.", "at": "2026-01-01T10:02:00Z"}
+      ]
+    }
+  ]
+}
+

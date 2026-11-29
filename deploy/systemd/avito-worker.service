@@ -1,0 +1,11 @@
+# TEMPLATE ONLY: do not enable until G2 verified live reader + single-process lock.
+[Unit]
+Description=Avito Worker bounded inbox poll (requires persistent user Chrome)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/avito-ops
+ExecStart=%h/avito-ops/.venv/bin/avito-worker --db %h/.local/share/avito-worker/worker.sqlite3 once --cdp http://127.0.0.1:9222
+NoNewPrivileges=true
+

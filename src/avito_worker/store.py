@@ -1,0 +1,176 @@
+"""Local durable inbox, draft queue and audit. No automatic outbound sends."""
+import os
+import sqlite3
+import stat
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .models import Chat
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chats (
+    chat_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    listing_id TEXT NOT NULL,
+    observed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    chat_id TEXT NOT NULL REFERENCES chats(chat_id),
+    message_id TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK(direction IN ('in', 'out')),
+    text TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
+CREATE TABLE IF NOT EXISTS drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    text TEXT,
+    status TEXT NOT NULL CHECK(status IN ('needs_review','approved','sending','sent','unknown','rejected')),
+    created_at TEXT NOT NULL,
+    UNIQUE (chat_id, source_message_id),
+    FOREIGN KEY(chat_id, source_message_id) REFERENCES messages(chat_id, message_id)
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
+"""
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self.path = Path(path).absolute()
+        self._lock_fd: int | None = None
+        self.db: sqlite3.Connection | None = None
+
+        # Do not chmod user-owned existing directories! In particular, changing
+        # /tmp, home or an unrelated parent's permissions is destructive.
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        parent = self.path.parent.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or (
+            os.name == "posix" and parent.st_mode & 0o077
+        ):
+            raise PermissionError("Database directory must be a private directory (mode 0700)")
+
+        if self.path.is_symlink():
+            raise PermissionError("Database symlinks are not allowed")
+        if not self.path.exists():
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(self.path, flags, 0o600)
+            os.close(fd)
+        info = self.path.stat()
+        if not stat.S_ISREG(info.st_mode) or (
+            os.name == "posix" and info.st_mode & 0o077
+        ):
+            raise PermissionError("Database must be a private regular file (mode 0600)")
+
+        # Linux VPS: flock is process-scoped and automatically released after
+        # a crash. Never remove lockfiles manually to bypass a live lock.
+        if os.name == "posix":
+            import fcntl
+            lock_path = self.path.with_name(self.path.name + ".lock")
+            if lock_path.is_symlink():
+                raise PermissionError("Lockfile symlinks are not allowed")
+            lock_flags = os.O_CREAT | os.O_RDWR
+            if hasattr(os, "O_NOFOLLOW"):
+                lock_flags |= os.O_NOFOLLOW
+            fd = os.open(lock_path, lock_flags, 0o600)
+            try:
+                lock_info = os.fstat(fd)
+                if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_mode & 0o077:
+                    raise PermissionError("Lockfile must be a private regular file")
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise RuntimeError("Another Avito Worker already owns this database") from exc
+                self._lock_fd = fd
+            finally:
+                if self._lock_fd != fd:
+                    os.close(fd)
+        try:
+            self.db = sqlite3.connect(str(self.path), timeout=10)
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.execute("PRAGMA busy_timeout=10000")
+            self.db.executescript(SCHEMA)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self.db is not None:
+            self.db.close()
+            self.db = None
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
+    @property
+    def bootstrapped(self) -> bool:
+        return self.db.execute("SELECT 1 FROM meta WHERE key='bootstrapped'").fetchone() is not None
+
+    def ingest(self, chats: list[Chat], *, bootstrap: bool = False) -> dict[str, int]:
+        """Seed historical state first; create tasks only for future incoming messages."""
+        if not self.bootstrapped and not bootstrap:
+            raise RuntimeError("First run must be bootstrap: otherwise old messages might be treated as new leads")
+        if bootstrap and self.bootstrapped:
+            raise RuntimeError("Already bootstrapped; rerunning could hide new messages")
+        if len({c.chat_id for c in chats}) != len(chats):
+            raise ValueError("Duplicate chat IDs from adapter")
+        now = utc_now()
+        new_messages = tasks = 0
+        with self.db:
+            for chat in chats:
+                self.db.execute(
+                    "INSERT INTO chats(chat_id,title,listing_id,observed_at) VALUES (?,?,?,?) "
+                    "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, listing_id=excluded.listing_id, observed_at=excluded.observed_at",
+                    (chat.chat_id, chat.title, chat.listing_id, now),
+                )
+                fresh_ids: set[str] = set()
+                for msg in chat.messages:
+                    cursor = self.db.execute(
+                        "INSERT OR IGNORE INTO messages(chat_id,message_id,direction,text,sent_at,observed_at) VALUES (?,?,?,?,?,?)",
+                        (chat.chat_id, msg.message_id, msg.direction, msg.text, msg.at, now),
+                    )
+                    if cursor.rowcount == 1:
+                        new_messages += 1
+                        fresh_ids.add(msg.message_id)
+                # If our latest observed message is outbound, do not propose a reply.
+                if not bootstrap and chat.messages:
+                    last = chat.messages[-1]
+                    if last.direction == "in" and last.message_id in fresh_ids:
+                        self.db.execute(
+                            "INSERT OR IGNORE INTO drafts(chat_id,source_message_id,text,status,created_at) VALUES (?,?,NULL,'needs_review',?)",
+                            (chat.chat_id, last.message_id, now),
+                        )
+                        tasks += 1
+            if bootstrap:
+                self.db.execute("INSERT INTO meta(key,value) VALUES ('bootstrapped',?)", (now,))
+            self.db.execute(
+                "INSERT INTO events(at,kind,detail) VALUES (?,?,?)",
+                (now, "bootstrap" if bootstrap else "poll", f"chats={len(chats)} new_messages={new_messages} tasks={tasks}"),
+            )
+        return {"chats": len(chats), "new_messages": new_messages, "review_tasks": tasks}
+
+    def tasks(self) -> list[dict[str, object]]:
+        rows = self.db.execute(
+            "SELECT id, chat_id, source_message_id, status FROM drafts ORDER BY id DESC LIMIT 50"
+        ).fetchall()
+        return [dict(zip(("id", "chat_id", "source_message_id", "status"), row)) for row in rows]
+

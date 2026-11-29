@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "avito-ops"
+version = "0.1.0"
+description = "Browser-based Avito inbox worker skeleton and guarded Listing Harness"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+browser = ["playwright>=1.55,<2"]
+
+[project.scripts]
+avito-worker = "avito_worker.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+

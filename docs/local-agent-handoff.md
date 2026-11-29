@@ -1,0 +1,46 @@
+# Brief for the local coding agent
+
+## Goal
+
+Turn the scaffold into a **reliable read-only browser inbox observer** for the owner's Avito account, on their Linux desktop or a VPS with a persistent Chrome profile. The future service should periodically run, detect *new* incoming messages across chats, save them in SQLite, and send a notification to Telegram after a later approval step. Do not implement mass outreach.
+
+## Current repository state (2026-11-29)
+
+- Legacy frontend, FastAPI backend, resale/outreach, old n8n workflows and historical tests were intentionally removed from this proposed refactor. Their history remains recoverable from Git.
+- `src/avito_worker/` has validated fixture reader, CLI, SQLite, safety guards and an intentionally unimplemented live CDP reader.
+- `harness/` plus the listing creation skill were preserved for authorized listing work.
+- No real Avito login, actual inbox read, socket inspection or message send has been performed by this change.
+
+## Required investigation: research before implementation
+
+Start by reading `AGENTS.md` and `docs/recon-playbook.md`. Work in a dedicated user-authenticated Chrome, **never** with credentials in scripts.
+
+1. Find the inbox and determine which UI states reliably establish loading/completion, logged-in account, and a conversation list.
+2. Inspect real DOM only with owner permission; document a stable selector strategy and failure modes. Check whether opening a conversation marks it read.
+3. Inspect read-only WebSocket metadata to determine whether notifications exist; document endpoint family / lifecycle only in sanitized form. Do not copy cookies, tokens, private frames or replay private calls.
+4. Establish stable IDs for conversations, messages and per-message directions. Prove behavior on two identical messages, long conversations, message order changes, and own replies.
+5. Generate sanitized synthetic fixtures plus an evidence-based decision: DOM polling vs WebSocket-assisted polling (WS can be merely a trigger, DOM remains source of truth).
+6. Implement a `LiveCDPReader` satisfying `ChatReader`, with tests that fail closed on missing selectors/login/CAPTCHA/partial lists.
+7. Run `bootstrap` manually once, then `once` twice on an authorized account. Confirm zero replay tasks and reproducible fresh detection. Collect *redacted* evidence only.
+8. Verify the built-in POSIX **single-instance** database lock and add bounded retry for read-only browser operations. Do not retry sends.
+9. Only after a stable reader: Telegram **notifications**; then policy-based draft composer with approved school facts; then gated sending, separately reviewed.
+
+## Non-goals
+
+No new web UI; no FastAPI, bulk listing generation, mass follow-up, login bot, CAPTCHA solver, stealth, proxy rotation, unofficial API replay or invented course facts. No background costs (promotion/publishing) without a clearly authorized action.
+
+## Acceptance criteria for first iteration
+
+- Script exits successfully only if inbox state was **verified**; otherwise raises an actionable error.
+- Same observed conversation twice creates no duplicate message or task.
+- New inbound produces one task; own outbound never triggers one.
+- Historical bootstrap produces zero tasks.
+- Browser can be restarted without losing SQLite state; login challenges require manual intervention.
+- Health and error logs contain no private message text or tokens.
+- Python tests and harness tests pass offline; a real read-only smoke is explicitly authorized and documented.
+- If no reliable message identity exists, report `BLOCKED` instead of hashing list index.
+
+## Required output from local agent
+
+Write `docs/reports/YYYY-MM-DD-browser-recon.md` with: environment and browser version, observed UI states, alternative approaches considered, selectors or event contracts (sanitized), screenshots only locally, confirmed behaviors, known uncertainties, tests (actual output), exact changes, and next milestone. Include a short runtime runbook and how to reproduce a failure **without publishing credentials**.
+
