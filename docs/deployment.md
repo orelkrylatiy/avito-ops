@@ -93,6 +93,17 @@ contact handles, tutor biographies, sales copy, customer messages or account
 IDs in tracked files, tests, screenshots or pull requests. The whole
 .avito-local/ directory is excluded by Git.
 
+If upgrading an older inline schema_version 1 config that contains playbook_id,
+migrate it before starting the Worker: create the route-only schema_version 2
+manifest, move approved facts/offer/voice/positioning into the matching persona
+JSON, and put the shared strategy in sales-playbook.md. The old repository
+playbook lookup is intentionally no longer supported.
+
+When deploying to a VPS, transfer the private config files separately through
+an authenticated file-transfer channel and restrict their filesystem
+permissions. Do not rely on Git to move them, and do not bundle browser
+credentials or the Chrome profile with persona files.
+
 The list commands require the configured Chrome process and CDP endpoint to be
 available; they do not start Chrome. `open-messenger` can start Chrome with
 the configured profile if it is stopped. The older `once`/`bootstrap`/`watch`
