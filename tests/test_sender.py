@@ -78,6 +78,10 @@ class SendGuardTests(unittest.TestCase):
         common["reviewed_body"] = common["body"]
         with self.assertRaises(OperationBlocked):
             guarded_send(**common)
+        with self.assertRaises(OperationBlocked):
+            guarded_send(**(common | {"target_chat_id": "тест"}))
+        with self.assertRaises(OperationBlocked):
+            guarded_send(**(common | {"target_chat_id": 123}))
 
 
 class SendUiSnapshotTests(unittest.TestCase):
