@@ -5,7 +5,7 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 mode="${1:-monitor}"
 if [[ "$mode" == "full" ]]; then
-  printf '%s\n' 'Full mode is not available: live message identity, complete history and guarded sending remain unverified.' >&2
+  printf '%s\n' 'Full automation is unavailable: live message identity, complete history, listing routing and automatic sending remain unverified. For an owner-controlled test chat only, use avito-worker inspect-send-ui and send-test.' >&2
   exit 2
 fi
 if [[ "$mode" != "monitor" ]]; then
