@@ -198,6 +198,8 @@ async def send_one_test_message(
 ) -> dict:
     """Send one manually reviewed test message; uncertain attempts are never retried."""
     _validate_chat_id(chat_id)
+    if not allowlisted_chat_id or allowlisted_chat_id != chat_id:
+        raise OperationBlocked("The requested conversation is not the configured test-chat allowlist")
     if not isinstance(body, str) or not body.strip() or len(body) > 2000:
         raise OperationBlocked("Test message must contain 1..2000 characters")
     async with _target_chat_page(
