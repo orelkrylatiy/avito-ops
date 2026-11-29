@@ -8,6 +8,23 @@ from avito_worker.listing_config import load_listings
 
 
 class FollowupPersonaTests(unittest.TestCase):
+    def test_system_events_are_excluded_from_both_contexts(self):
+        from humanizer_framework import CommunicationFramework
+        from avito_worker.humanizer import build_chat_reply_request, build_followup_request
+        from avito_worker.listing_config import Listing
+        listing = Listing('1', 'Словацкий', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)
+        system = 'PLATFORM_SYSTEM_REVIEW_EVENT_4821'
+        for builder, events in (
+            (build_chat_reply_request, [('system', system), ('user', 'Здравствуйте')]),
+            (build_followup_request, [('user', 'Здравствуйте'), ('system', system), ('assistant', 'Добрый день')]),
+        ):
+            prompt = str(CommunicationFramework().prepare(builder(listing, events)).messages)
+            self.assertNotIn(system, prompt)
+        with self.assertRaises(ValueError):
+            build_chat_reply_request(listing, [('unknown', 'message')])
+        with self.assertRaises(ValueError):
+            build_chat_reply_request(listing, [('system', system)])
+
     def test_reply_request_carries_price_and_persona_to_framework(self):
         from humanizer_framework import CommunicationFramework
         from avito_worker.humanizer import build_chat_reply_request

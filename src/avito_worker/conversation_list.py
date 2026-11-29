@@ -184,6 +184,10 @@ class ConversationListReader:
                 try:
                     # Avito lazily appends old rows as the page scrolls. This uses
                     # ordinary page scrolling only; it never focuses or opens rows.
+                    # A previous session may already be at the bottom. Merely
+                    # scrolling to the same position would not trigger lazy load.
+                    await page.evaluate("() => window.scrollTo({top: 0, behavior: 'instant'})")
+                    await page.wait_for_timeout(300)
                     for _ in range(100):
                         snapshot = await page.evaluate(
                             _LIST_SNAPSHOT_JS, self.expected_account_name
@@ -198,7 +202,7 @@ class ConversationListReader:
                         await page.evaluate(
                             "() => window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})"
                         )
-                        await page.wait_for_timeout(750)
+                        await page.wait_for_timeout(1250)
                     else:
                         raise ReconRequired(
                             "The conversation list kept loading; a stable sweep was not reached."

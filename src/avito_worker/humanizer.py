@@ -81,14 +81,35 @@ def run_fixture_dry_run(path: str | Path) -> dict[str, Any]:
     }
 
 
+def _customer_conversation(conversation):
+    """Exclude explicitly classified Avito system events from model context.
+
+    Only the reader may classify an event. Unknown roles fail closed; absence of
+    a seller marker or a system marker alone is not proof of a customer message.
+    """
+    if not isinstance(conversation, (list, tuple)) or not conversation:
+        raise ValueError("verified conversation history required")
+    result = []
+    for item in conversation:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError("invalid conversation event")
+        role, text = item
+        if role not in {"user", "assistant", "system"} or not isinstance(text, str) or not text.strip():
+            raise ValueError("unverified conversation event")
+        if role != "system":
+            result.append((role, text))
+    if not result:
+        raise ValueError("verified customer conversation required")
+    return result
+
+
 def build_followup_request(listing, conversation):
     """Build a grounded follow-up request; caller must establish eligibility first."""
     from humanizer_framework import CommunicationRequest, Message, MessageType, VoiceProfile
 
     if not listing.enabled or not listing.follow_up_enabled:
         raise ValueError("listing or follow-up disabled")
-    if not conversation or any(role not in {"user", "assistant"} or not isinstance(text, str) or not text.strip() for role, text in conversation):
-        raise ValueError("verified conversation history required")
+    conversation = _customer_conversation(conversation)
     if conversation[-1][0] != "assistant" or not any(role == "user" for role, _ in conversation):
         raise ValueError("follow-up requires unanswered outbound after a client message")
     return CommunicationRequest(
@@ -112,8 +133,7 @@ def build_chat_reply_request(listing, conversation):
 
     if not listing.enabled:
         raise ValueError("listing disabled")
-    if not conversation or any(role not in {"user", "assistant"} or not isinstance(text, str) or not text.strip() for role, text in conversation):
-        raise ValueError("verified conversation history required")
+    conversation = _customer_conversation(conversation)
     if conversation[-1][0] != "user":
         raise ValueError("reply requires a latest incoming message")
     return CommunicationRequest(

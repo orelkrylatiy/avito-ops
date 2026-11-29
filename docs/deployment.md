@@ -40,3 +40,18 @@ Do not claim automatic recovery from a CAPTCHA or login expiration. Send a human
 
 SQLite contains customer message text. Keep it outside Git under a protected local directory; never include it in debug bundles. Prefer encrypted disk on VPS, a minimal retention policy, and redacted operational logs. Do not export private HTML dumps to the repository.
 
+## Local read-only observer enabled 2026-11-29
+
+At the owner's request, local user units `avito-observer.service` and
+`avito-observer.timer` were installed under `~/.config/systemd/user/`. The timer
+runs `list-once` every five minutes using `.avito-local/recon-2026-11-29.sqlite3`.
+It requires the configured Chrome and manually authenticated Avito tab to be
+available. This is list metadata monitoring only; it does not read full messages,
+generate replies, send follow-ups, restart Chrome or solve login challenges.
+
+Inspect with `systemctl --user list-timers avito-observer.timer` and
+`journalctl --user -u avito-observer.service -n 20 --no-pager`. Stop scheduling
+with `systemctl --user disable --now avito-observer.timer`. An unread candidate
+may be a platform notification; it is never proof of an incoming customer message.
+This deployment is local to the current user, not automatically deployed on VPS.
+

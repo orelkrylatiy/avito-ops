@@ -133,11 +133,12 @@ async def execute(args: argparse.Namespace) -> None:
                 cdp_url, expected_account_name=args.expected_account_name
             ).read_rows()
             result = store.observe_channels(rows, bootstrap=args.action == "list-bootstrap")
+            result["unread_candidates"] = sum(row.incoming_unread for row in rows)
             LOGGER.info(
                 "channel_list_scan visible_rows=%d newly_observed_channels=%d "
-                "unread_activity_signals=%d scope=visible_rows_only",
+                "unread_activity_signals=%d unread_candidates=%d scope=visible_rows_only",
                 result["visible_rows"], result["newly_observed_channels"],
-                result["unread_activity_signals"],
+                result["unread_activity_signals"], result["unread_candidates"],
             )
             print(json.dumps(result, ensure_ascii=False))
             return

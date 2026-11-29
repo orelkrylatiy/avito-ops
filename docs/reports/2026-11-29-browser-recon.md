@@ -263,3 +263,15 @@ sockets may predate attachment. No payloads or private identifiers were logged.
 The project currently does not offer persistent WebSocket diagnostics, rotation,
 retention or wake-up handling. The message reader continued to fail closed on
 incomplete coverage and did not ingest the inspected thread.
+
+## Owner-shown unread system event
+
+The owner showed a row with a red unread dot and opened its review-reminder
+thread. A passive DOM inspection of the open thread found three
+`platformMessage/text` nodes. All four matching reminder-containing nodes in the
+inspection were associated with `platformMessage/text`, and none had a
+`messageText` descendant. This confirms the sampled reminder is a platform event,
+not proof that every system message uses the same marker. Consequently an unread
+row candidate must never by itself trigger a client reply. Humanizer request
+construction excludes explicitly classified `system` events; unknown roles fail
+closed. Live per-message classification remains unimplemented.
