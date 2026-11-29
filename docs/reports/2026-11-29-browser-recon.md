@@ -275,3 +275,13 @@ not proof that every system message uses the same marker. Consequently an unread
 row candidate must never by itself trigger a client reply. Humanizer request
 construction excludes explicitly classified `system` events; unknown roles fail
 closed. Live per-message classification remains unimplemented.
+
+## Opt-in socket diagnostic check
+
+A later 15-second passive CDP attachment recorded five received and four sent
+frames, without retaining payload values. Only allowlisted top-level field
+names (`id`, `jsonrpc`, `method`, `params`, `result`) were recorded. Endpoints
+were unknown because the connections predated attachment. This demonstrates
+frame observation, not a new-message event or DOM correlation; socket wake-ups
+remain disabled. The private opt-in diagnostic output is limited to ten 256 KiB
+files; expiry is enforced on the next diagnostic run, not continuously.

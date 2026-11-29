@@ -62,6 +62,11 @@ def parser() -> argparse.ArgumentParser:
     followup.add_argument("--opencode-model", help="Explicit OpenCode provider/model; omit for mock")
     commands.add_parser("telegram-dry-run")
     commands.add_parser("open-messenger")
+    sockets = commands.add_parser("socket-diagnostics", help="Opt-in passive metadata-only WebSocket observation")
+    sockets.add_argument("--duration", type=int, default=30, help="Observation seconds, 1..300")
+    sockets.add_argument("--retention-hours", type=int, default=24, help="Retention, 1..168 hours")
+    sockets.add_argument("--cdp", help="Loopback Chrome CDP endpoint")
+    sockets.add_argument("--expected-account-name", default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"))
     commands.add_parser("tasks")
     commands.add_parser("followups", help="Show follow-up plan metadata without message text")
     followup_draft = commands.add_parser("followup-draft", help="Show one explicitly selected active review draft")
@@ -111,6 +116,21 @@ async def execute(args: argparse.Namespace) -> None:
         return
     store = Store(Path(args.db))
     try:
+        if args.action == "socket-diagnostics":
+            from .socket_diagnostics import observe_sockets
+
+            cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
+            if not cdp_url:
+                raise ValueError("Set AVITO_CDP_URL or pass --cdp")
+            verify_configured_chrome_profile(
+                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY"), cdp_url,
+            )
+            result = await observe_sockets(cdp_url, args.expected_account_name or "",
+                                           Path(args.db).absolute().parent / "socket-diagnostics",
+                                           args.duration, args.retention_hours)
+            print(json.dumps(result, ensure_ascii=False))
+            return
         if args.action == "followups":
             print(json.dumps(store.followup_plans(), ensure_ascii=False))
             return

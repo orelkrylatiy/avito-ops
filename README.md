@@ -21,6 +21,21 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 
 **Not working yet:** per-message ingestion/deduplication, full conversation coverage, WebSocket wake-up consumer, Telegram integration, AI composer, sending messages. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
+Optional passive socket diagnostics can be run with the same database as the list
+observer, so its process lock prevents concurrent access:
+
+```bash
+set -a; source .env.local; set +a
+avito-worker --db .avito-local/recon-2026-11-29.sqlite3 socket-diagnostics --duration 30
+```
+
+The command records only bounded metadata in the private
+`.avito-local/socket-diagnostics/` directory, never frame values, URLs, tokens or
+message text. It keeps at most 10 files of 256 KiB; files older than the selected
+retention (24 hours by default) are deleted when diagnostics next run. Existing
+sockets may be reported with an unknown endpoint because they predate attachment.
+Diagnostics are off by default and do not cause DOM checks or sending.
+
 ## Quickstart: offline
 
 Requires Python 3.11+ and Node.js 20+ (for listing Harness).
