@@ -153,6 +153,10 @@ The store can persist a pending plan for a verified outbound ID and cancel it
 when a fresh incoming message is ingested. `prepare_due_draft` can generate and
 save one review-only draft from a caller-supplied, freshly verified complete
 snapshot; the caller must check refusals, opt-outs and manual-review status.
+Only one pending plan per chat is permitted. A changed last message in a new
+snapshot cancels the old plan, including an additional outbound message.
+Configuration rejects `max_attempts` values other than one; multi-step follow-up
+sequences are not implemented.
 This is a building block, not a running follow-up engine: no live scheduler calls it.
 Per-listing quiet-hours are applied when a plan is created; automatic eligibility
 assessment is not implemented. `avito-worker followups` lists stored plan metadata

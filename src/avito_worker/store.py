@@ -169,6 +169,13 @@ class Store:
         if not outbound_message_id or outbound_message_id != latest_message_id:
             return False
         with self.db:
+            # Only one active follow-up may exist for a conversation. Different
+            # outgoing message IDs must not create parallel cold-lead plans.
+            if self.db.execute(
+                "SELECT 1 FROM followup_plans WHERE chat_id=? AND status='pending' LIMIT 1",
+                (chat_id,),
+            ).fetchone():
+                return False
             row = self.db.execute(
                 "SELECT m.sent_at, c.listing_id, c.last_observed_message_id FROM messages m JOIN chats c ON c.chat_id=m.chat_id "
                 "WHERE m.chat_id=? AND m.message_id=? AND m.direction='out'",
@@ -287,6 +294,12 @@ class Store:
                     "UPDATE chats SET last_observed_message_id=? WHERE chat_id=?",
                     (chat.messages[-1].message_id if chat.messages else None, chat.chat_id),
                 )
+                if not bootstrap and chat.messages:
+                    self.db.execute(
+                        "UPDATE followup_plans SET status='cancelled' "
+                        "WHERE chat_id=? AND status='pending' AND outbound_message_id<>?",
+                        (chat.chat_id, chat.messages[-1].message_id),
+                    )
                 fresh_ids: set[str] = set()
                 for msg in chat.messages:
                     cursor = self.db.execute(

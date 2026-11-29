@@ -10,6 +10,25 @@ from avito_worker.followup import prepare_due_draft
 
 
 class FollowupStoreTests(unittest.TestCase):
+    def test_new_outbound_cancels_old_plan_before_replanning(self):
+        listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)
+        first = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T12:03:00+00:00')), listing_id='1')
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'state.db'
+            store = Store(path)
+            store.ingest([first], bootstrap=True)
+            args = dict(chat_id='chat', listing=listing, outbound_message_id='out1', history_complete=True, latest_message_id='out1', eligible=True)
+            self.assertTrue(store.plan_followup(**args))
+            store.close()
+            store = Store(path)
+            self.assertFalse(store.plan_followup(**args))
+            latest = Chat('chat', 'client', first.messages + (Message('out2', 'out', 'Additional detail', '2026-11-29T12:04:00+00:00'),), listing_id='1')
+            store.ingest([latest])
+            self.assertEqual(store.db.execute("SELECT status FROM followup_plans WHERE outbound_message_id='out1'").fetchone()[0], 'cancelled')
+            self.assertTrue(store.plan_followup(**(args | {'outbound_message_id': 'out2', 'latest_message_id': 'out2'})))
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM followup_plans WHERE status='pending'").fetchone()[0], 1)
+            store.close()
+
     def test_listing_quiet_hours_are_applied_to_plan(self):
         from datetime import time
         listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Asia/Almaty',

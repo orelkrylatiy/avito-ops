@@ -55,6 +55,8 @@ def load_listings(path: str | Path) -> dict[str, Listing]:
         follow = automation.get("follow_up", {})
         if not isinstance(follow, dict) or type(follow.get("enabled", False)) is not bool or type(follow.get("delay_minutes", 10)) is not int or follow.get("delay_minutes", 10) < 0:
             raise ValueError("invalid follow-up settings")
+        if type(follow.get("max_attempts", 1)) is not int or follow.get("max_attempts", 1) != 1:
+            raise ValueError("only one follow-up attempt is currently supported")
         quiet = follow.get("quiet_hours", {})
         if not isinstance(quiet, dict) or type(quiet.get("enabled", True)) is not bool:
             raise ValueError("invalid quiet hours")
