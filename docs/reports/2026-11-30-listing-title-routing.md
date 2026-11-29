@@ -33,8 +33,9 @@ sent and no follow-up was created.
 
 ## Routing changes
 
-- Listing config now accepts exact title `aliases` and a `playbook_id` resolved
-  only within `docs/playbooks/`.
+- The current configuration contract uses a route-only schema v2 manifest with
+  exact title aliases and a `persona_id`. The selected private persona JSON is
+  loaded outside Git; one shared private sales strategy file is loaded separately.
 - Title normalization handles Unicode compatibility forms, case, whitespace,
   punctuation and Russian `ё`/`е`. Matching must identify exactly one listing.
 - The route scanner opens only unmapped, changed or stale channels, reads only the
@@ -77,8 +78,9 @@ sent and no follow-up was created.
 
 1. Add/enable owner-approved listing profiles for all active Avito listing
    families; the repository must not infer missing facts or personas.
-2. Fix/verify the configured OpenCode Humanizer provider before claiming a
-   real-provider draft test.
+2. Configure the private persona and shared sales strategy files locally; no
+   real tutor facts or sales copy belong in this repository. Fix/verify the
+   configured OpenCode Humanizer provider before claiming a real-provider draft test.
 3. Establish stable message IDs, explicit direction, timezone-bearing
    timestamps and complete history before using these routes for reply or
    follow-up generation.
