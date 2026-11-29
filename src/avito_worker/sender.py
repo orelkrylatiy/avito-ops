@@ -159,9 +159,29 @@ async def _target_chat_page(
                     raise ReconRequired("Could not open the explicitly selected test conversation.") from None
             try:
                 await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                await page.wait_for_function(
+                    r"""() => {
+                      const path = location.pathname;
+                      const login = /^\/(profile\/login|registration)(\/|$)/.test(path) ||
+                        !!document.querySelector('[data-marker="auth-popup"]');
+                      const captcha = [...document.querySelectorAll(
+                        '[data-marker*="captcha" i], iframe[src*="captcha" i]'
+                      )].some(el => {
+                        const rect = el.getBoundingClientRect();
+                        const style = getComputedStyle(el);
+                        return rect.width > 0 && rect.height > 0 &&
+                          style.display !== 'none' && style.visibility !== 'hidden';
+                      });
+                      const history = [...document.querySelectorAll('[data-marker]')].some(el =>
+                        el.getAttribute('data-marker') === 'messagesHistory/list'
+                      );
+                      return login || captcha || history;
+                    }""",
+                    timeout=15000,
+                )
                 snapshot = await page.evaluate(_SEND_UI_SNAPSHOT_JS, expected_account_name)
             except PlaywrightError:
-                raise ReconRequired("The test conversation did not finish loading in the visible UI.") from None
+                raise ReconRequired("The test conversation did not reach a verified loaded state.") from None
             normalized = normalize_send_ui_snapshot(snapshot, chat_id)
             yield page, normalized
         finally:
