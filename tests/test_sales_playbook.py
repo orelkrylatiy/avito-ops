@@ -22,8 +22,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             "timezone": "Europe/Moscow",
             "domain": "tutoring",
             "facts": {"teacher": "Илья", "years_in_slovakia": 10},
-            "playbook_id": "slovak-conversations",
-            "playbook": "Утверждённый плейбук: первое пробное бесплатное.",
+            "playbook": "Общая стратегия продаж из приватного файла.",
+            "persona_instructions": "Позиционирование выбранной персоны: преподаватель словацкого.",
             "offer": Offer(
                 price_rub=2200,
                 price_policy="on_request",
@@ -94,7 +94,9 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(request.voice.avoid[0], "Канцелярит")
         prepared = CommunicationFramework().prepare(request)
         rendered = "\n".join(item["content"] for item in prepared.messages)
-        self.assertIn("Утверждённый Sales Playbook", rendered)
+        self.assertIn("Общая стратегия продаж из приватной конфигурации", rendered)
+        self.assertIn("Позиционирование выбранной персоны", rendered)
+        self.assertIn("преподаватель словацкого", rendered)
         self.assertIn("coordinate_time", rendered)
         self.assertIn("только эти окна", rendered)
 
