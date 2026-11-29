@@ -90,7 +90,8 @@ def normalize_send_ui_snapshot(snapshot: dict, expected_chat_id: str) -> dict:
         raise ReconRequired("Avito returned an unrecognized send-test page state.")
     if snapshot.get("origin") != "https://www.avito.ru":
         raise ReconRequired("The active page is not the expected Avito origin.")
-    match = _CHANNEL_PATH.fullmatch(snapshot.get("path", ""))
+    path = snapshot.get("path", "")
+    match = _CHANNEL_PATH.fullmatch(path) if isinstance(path, str) else None
     if not match or snapshot.get("chat_id") != expected_chat_id:
         raise ReconRequired("The visible conversation does not match the requested test chat.")
     if snapshot.get("login_required") or snapshot.get("captcha"):
@@ -99,6 +100,9 @@ def normalize_send_ui_snapshot(snapshot: dict, expected_chat_id: str) -> dict:
         raise HumanRequired("The visible seller account does not match AVITO_EXPECTED_ACCOUNT_NAME.")
     if snapshot.get("loading") or snapshot.get("history_loaded") is not True:
         raise ReconRequired("The conversation history has not reached a verified loaded state.")
+    list_fields = ("composer_candidates", "input_candidates", "send_button_candidates", "button_candidates")
+    if any(not isinstance(snapshot.get(key, []), list) for key in list_fields):
+        raise ReconRequired("Avito returned an unsupported composer/button snapshot.")
     return {
         "chat_id": expected_chat_id,
         "account_verified": True,
@@ -227,8 +231,6 @@ async def send_one_test_message(
         )
         body_normalized = " ".join(body.split())
         before_count = await page.locator('[data-marker="messageText"]').evaluate_all(
-            r"(nodes, text) => { const n = s => (s || '').replace(/\s+/g, ' ').trim(); return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
-            "return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
             body,
         )
         try:
