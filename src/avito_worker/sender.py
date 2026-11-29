@@ -262,7 +262,7 @@ async def send_one_test_message(
         body_normalized = " ".join(body.split())
         try:
             existing_value = await composer.evaluate(
-                r"el => ('value' in el ? el.value : (el.innerText || el.textContent || '')).replace(/\\s+/g, ' ').trim()"
+                r"el => ('value' in el ? el.value : (el.innerText || el.textContent || '')).trim()"
             )
         except Exception:
             raise ReconRequired("The current composer value could not be inspected safely.") from None
