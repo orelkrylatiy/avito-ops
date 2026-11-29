@@ -52,11 +52,23 @@ def guarded_send(
     one-shot attempt before clicking and must never retry an uncertain click.
     Production/AI sends remain outside this test-only path.
     """
-    if not isinstance(target_chat_id, str) or not target_chat_id:
-        raise OperationBlocked("A specific test conversation is required")
-    if not allowlisted_chat_id or not hmac.compare_digest(target_chat_id, allowlisted_chat_id):
+    if (
+        not isinstance(target_chat_id, str)
+        or not target_chat_id
+        or not target_chat_id.isascii()
+        or len(target_chat_id) > 200
+    ):
+        raise OperationBlocked("A valid specific test conversation is required")
+    if (
+        not isinstance(allowlisted_chat_id, str)
+        or not allowlisted_chat_id
+        or not hmac.compare_digest(target_chat_id, allowlisted_chat_id)
+    ):
         raise OperationBlocked("The requested conversation is not the configured test-chat allowlist")
-    if not hmac.compare_digest(target_chat_id, visible_chat_id or ""):
+    if (
+        not isinstance(visible_chat_id, str)
+        or not hmac.compare_digest(target_chat_id, visible_chat_id)
+    ):
         raise OperationBlocked("The visible conversation does not match the requested target")
     if not isinstance(expected_account_name, str) or not expected_account_name.strip():
         raise HumanRequired("Configure the expected Avito seller account name")
