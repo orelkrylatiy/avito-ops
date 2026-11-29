@@ -8,6 +8,22 @@ from avito_worker.listing_config import load_listings
 
 
 class FollowupPersonaTests(unittest.TestCase):
+    def test_reply_request_carries_price_and_persona_to_framework(self):
+        from humanizer_framework import CommunicationFramework
+        from avito_worker.humanizer import build_chat_reply_request
+        from avito_worker.listing_config import Listing
+        listing = Listing('1', 'Словацкий', 'ru', 'ilya', True, 'Europe/Moscow',
+                          facts={'teacher': 'Илья', 'price_rub': 2200},
+                          business_rules=('Стоимость сообщать только по запросу клиента.',))
+        request = build_chat_reply_request(listing, [('user', 'Сколько стоит?')])
+        self.assertEqual(request.message_type.value, 'chat_reply')
+        rendered = str(CommunicationFramework().prepare(request).messages)
+        self.assertIn('2200', rendered)
+        self.assertIn('Илья', rendered)
+        self.assertIn('только по запросу', rendered)
+        with self.assertRaises(ValueError):
+            build_chat_reply_request(listing, [('assistant', 'Здравствуйте')])
+
     def test_synthetic_mock_generation(self):
         from avito_worker.humanizer import run_followup_synthetic
         result = run_followup_synthetic(Path(__file__).parent / 'fixtures' / 'followup-synthetic.json')

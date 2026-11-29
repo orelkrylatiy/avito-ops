@@ -239,3 +239,27 @@ messenger channel route. None of those item-title nodes or their descendants had
 contract. No page content, identifiers, frame data or customer messages were
 logged or committed. A local private screencast was made for the passive pass;
 no chat was opened and no message was sent.
+
+## Owner-requested Slovak chat inspection
+
+The owner requested examination of a specific Slovak conversation and authorized
+an outbound test. The matching visible row was unique and `data-read=true` before
+opening. The inspected thread exposed eight message roots, eight `messageText`
+nodes, eight `time[datetime]` nodes and a `header/itemLink` listing link. None of
+the message roots exposed `id`, `data-id`, or `data-message-id`. A separate
+already-read Slovak thread had five message roots and five time nodes; in that
+sample all five datetime strings were parseable but lacked an explicit timezone.
+These observations do not prove complete history or stable message identities.
+An outgoing test was not performed: the required single-use outbox, manual
+per-message approval and unknown-outcome reconciliation are not implemented.
+
+After returning to the list, a bounded authenticated sweep observed 597 rows:
+21 combined unread candidates, 575 `data-read=true`, and one unknown. A separate
+pass identified 23 rows by a Slovak-title text match, including three unread
+candidates. The title match is only an exploratory count, not verified listing-ID
+routing; neither count is a number of individual messages. A 15-second passive
+CDP attach observed zero WebSocket creation, frames, and closure events; existing
+sockets may predate attachment. No payloads or private identifiers were logged.
+The project currently does not offer persistent WebSocket diagnostics, rotation,
+retention or wake-up handling. The message reader continued to fail closed on
+incomplete coverage and did not ingest the inspected thread.
