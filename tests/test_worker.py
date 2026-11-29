@@ -37,6 +37,18 @@ class WorkerTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / "state.sqlite3")
 
+    def test_message_times_are_utc_or_unknown(self):
+        message = Message('timed', 'out', 'hello', '2026-11-30T00:05:00+03:00')
+        self.assertEqual(message.at, '2026-11-29T21:05:00+00:00')
+        self.store.ingest([Chat('time-test', 'synthetic', (message,))], bootstrap=True)
+        stored = self.store.db.execute("SELECT sent_at FROM messages WHERE message_id='timed'").fetchone()[0]
+        self.assertEqual(stored, '2026-11-29T21:05:00+00:00')
+        self.assertEqual(Message('unknown-time', 'in', 'hello').at, '')
+        with self.assertRaisesRegex(ValueError, 'timezone'):
+            Message('naive', 'in', 'hello', '2026-11-30T00:05:00')
+        with self.assertRaisesRegex(ValueError, 'ISO'):
+            Message('bad', 'in', 'hello', 'not-a-date')
+
     def tearDown(self):
         self.store.close()
         self.tmp.cleanup()

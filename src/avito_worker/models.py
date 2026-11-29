@@ -5,6 +5,7 @@ reliable direction or identity cannot be established, fail closed.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal
 
 Direction = Literal["in", "out"]
@@ -22,6 +23,16 @@ class Message:
             raise ValueError("A stable message_id and verified direction are required")
         if not self.text.strip():
             raise ValueError("Empty messages are not ingested")
+        if not isinstance(self.at, str):
+            raise ValueError("Message timestamp must be an ISO string or empty")
+        if self.at:
+            try:
+                parsed = datetime.fromisoformat(self.at)
+            except ValueError as exc:
+                raise ValueError("Message timestamp must be ISO 8601") from exc
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise ValueError("Message timestamp must have an explicit timezone")
+            object.__setattr__(self, "at", parsed.astimezone(UTC).isoformat())
 
 
 @dataclass(frozen=True)

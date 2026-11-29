@@ -7,6 +7,9 @@ An adapter implements async `read_chats() -> list[Chat]`.
 `Chat`: stable `chat_id`, visible `title`, optional `listing_id`, ordered `messages`.
 
 `Message`: stable `message_id`, verified `direction` (`in`/`out`), text and optional timestamp `at`.
+When provided, `at` must include an explicit timezone and is converted to UTC
+before ingestion; an empty value means unknown and cannot schedule a follow-up.
+Existing stored rows are not automatically migrated by this normalization.
 
 For a complete verified snapshot, the normalizer discards an event explicitly
 classified as `platform_system` only when its observed source marker is
