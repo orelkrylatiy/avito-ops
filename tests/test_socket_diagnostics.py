@@ -17,6 +17,34 @@ class SocketDiagnosticsTests(unittest.TestCase):
             self.assertNotIn(private, encoded)
         self.assertFalse(frame_summary('sent', {'payloadData': '{not json'})['json_object'])
 
+    def test_logs_static_rpc_and_event_labels_without_payload_values(self):
+        payload = json.dumps({
+            "jsonrpc": "2.0",
+            "method": "messenger.getUnreadCount.v2",
+            "event": "message.created",
+            "params": {"text": "private-message", "buyer": "private-name"},
+            "id": "private-request-id",
+        })
+        summary = frame_summary("received", {"payloadData": payload})
+        self.assertEqual(summary["rpc_method"], "messenger.getUnreadCount.v2")
+        self.assertEqual(summary["event_type"], "message.created")
+        encoded = json.dumps(summary)
+        for private in ("private-message", "private-name", "private-request-id"):
+            self.assertNotIn(private, encoded)
+
+    def test_omits_dynamic_or_non_identifier_method_and_event_values(self):
+        payload = json.dumps({
+            "method": "buyer@example.com",
+            "event": "https://example.test/private?token=secret",
+            "params": {"text": "private-message"},
+        })
+        summary = frame_summary("received", {"payloadData": payload})
+        self.assertNotIn("rpc_method", summary)
+        self.assertNotIn("event_type", summary)
+        encoded = json.dumps(summary)
+        for private in ("buyer@example.com", "example.test", "secret", "private-message"):
+            self.assertNotIn(private, encoded)
+
     def test_private_file_and_bounded_retention(self):
         with tempfile.TemporaryDirectory() as d:
             directory = Path(d) / 'logs'
