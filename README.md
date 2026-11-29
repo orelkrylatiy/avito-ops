@@ -36,7 +36,7 @@ The example is synthetic; it does not contact Avito or Telegram. On rerun, no du
 
 ## Chrome connectivity
 
-Start a dedicated Chrome profile yourself; authenticate manually, not through the agent. Bind CDP to loopback only. With the optional Playwright package installed:
+Authenticate manually in the dedicated Chrome profile before monitoring. Bind CDP to loopback only. With the optional Playwright package installed:
 
 ```bash
 pip install -e '.[browser]'
@@ -48,7 +48,16 @@ On the current Work Chrome profile, load private settings with
 is excluded from Git. The probe confirms only CDP reachability and Avito tab
 count. It does not read or modify conversations.
 
-`once --cdp` and `bootstrap --cdp` require `--expected-account-name` to match the visible profile. Even after that check, the current live non-empty inbox reports `ReconRequired`: the adapter refuses to ingest a partial conversation list or messages without explicit stable identifiers, direction and timestamps.
+`avito-worker open-messenger` attaches to the existing Work Chrome and opens
+the inbox page. If Chrome is stopped, it starts Chrome with the configured
+profile and opens that same page. `once`, `bootstrap` and `watch` do this
+automatically before reading. Set `AVITO_EXPECTED_ACCOUNT_NAME` in the private
+environment so each live run checks the visible seller profile. The worker
+never enters credentials or clicks a
+conversation. If the account needs login, solve it manually in the visible
+browser. The current live reader still refuses incomplete conversation data.
+
+`once --cdp` and `bootstrap --cdp` require `--expected-account-name` (or `AVITO_EXPECTED_ACCOUNT_NAME`) to match the visible profile. Even after that check, the current live non-empty inbox reports `ReconRequired`: the adapter refuses to ingest a partial conversation list or messages without explicit stable identifiers, direction and timestamps.
 
 **Never expose the CDP port, VNC or the Chrome profile publicly.** Use SSH tunneling / authenticated private remote access for VPS. If Avito requests login or CAPTCHA, stop and let the user use the same visible browser.
 
@@ -61,6 +70,7 @@ count. It does not read or modify conversations.
 | `watch --fixture FILE --interval 900` | Repeat offline tests at interval (>=60 seconds) |
 | `tasks` | List review task IDs and chat IDs, not private message texts |
 | `probe-cdp --cdp URL` | Connectivity and count of Avito tabs, nothing more |
+| `open-messenger` | Reuse/start the configured Work Chrome and open the inbox page |
 
 The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
 

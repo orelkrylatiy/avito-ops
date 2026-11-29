@@ -21,7 +21,7 @@ When Avito requests login/MFA/CAPTCHA, stop; owner handles it manually in the sa
 
 ## Draft systemd templates
 
-Templates are in `deploy/systemd/` and **must not be enabled until the verified live adapter and a single-process lock exist**. Update the path, user, environment and browser ownership for your host; test `once` manually first. Browser must already be running, and profile persistent.
+Templates are in `deploy/systemd/` and **must not be enabled until the verified live adapter and a single-process lock exist**. Update the path, user, environment and browser ownership for your host; test `once` manually first. The CLI can start Chrome when it is stopped, using the configured persistent profile; it refuses to start a second instance if that same profile is already in use without CDP.
 
 Do not claim automatic recovery from a CAPTCHA or login expiration. Send a human-action alert instead once Telegram exists.
 

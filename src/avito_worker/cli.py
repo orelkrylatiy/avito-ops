@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from .adapters import CDPReader, FixtureReader
+from .browser_session import ensure_messenger_open
 from .core import run_once
 from .store import Store
 
@@ -34,6 +35,7 @@ def parser() -> argparse.ArgumentParser:
         )
         cmd.add_argument(
             "--expected-account-name",
+            default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
             help="Exact visible seller/profile name; required for live inbox verification",
         )
         if name == "watch":
@@ -47,6 +49,7 @@ def parser() -> argparse.ArgumentParser:
         "--fixture", required=True, help="Synthetic conversation fixture"
     )
     commands.add_parser("telegram-dry-run")
+    commands.add_parser("open-messenger")
     commands.add_parser("tasks")
     return p
 
@@ -66,6 +69,25 @@ async def execute(args: argparse.Namespace) -> None:
         )
         print(json.dumps(result, ensure_ascii=False))
         return
+    if args.action == "open-messenger":
+        cdp_url = os.environ.get("AVITO_CDP_URL", "http://127.0.0.1:9222")
+        store = Store(Path(args.db))
+        try:
+            result = await ensure_messenger_open(
+                cdp_url,
+                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+            )
+            LOGGER.info(
+                "browser_session status=%s launched_chrome=%s avito_tabs=%d",
+                result["status"],
+                result["launched_chrome"],
+                result["avito_tabs"],
+            )
+            print(json.dumps(result, ensure_ascii=False))
+        finally:
+            store.close()
+        return
     store = Store(Path(args.db))
     try:
         if args.action == "telegram-dry-run":
@@ -82,14 +104,28 @@ async def execute(args: argparse.Namespace) -> None:
             # Prints identifiers only; never dump private message text.
             print(json.dumps(store.tasks(), ensure_ascii=False))
             return
-        cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
-        if bool(args.fixture) == bool(cdp_url):
+        if args.fixture and args.cdp:
             raise ValueError("Choose exactly one source: --fixture or --cdp")
+        cdp_url = None if args.fixture else args.cdp or os.environ.get("AVITO_CDP_URL")
+        if not args.fixture and not cdp_url:
+            raise ValueError("Set AVITO_CDP_URL or pass --cdp for live inspection")
         reader = (
             FixtureReader(args.fixture)
             if args.fixture
             else CDPReader(cdp_url, expected_account_name=args.expected_account_name)
         )
+        if cdp_url:
+            session = await ensure_messenger_open(
+                cdp_url,
+                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+            )
+            LOGGER.info(
+                "browser_session status=%s launched_chrome=%s avito_tabs=%d",
+                session["status"],
+                session["launched_chrome"],
+                session["avito_tabs"],
+            )
         if args.action == "watch" and args.interval < 60:
             raise ValueError("Watch interval must be >=60 seconds")
         while True:

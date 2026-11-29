@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
+from .browser_session import local_cdp_playwright
 from .guards import HumanRequired, ReconRequired, cdp_endpoint
 from .models import Chat, Message
 
@@ -212,11 +213,15 @@ _LIVE_SNAPSHOT_JS = r"""(expectedAccountName) => {
   });
   const filterNodes = [...document.querySelectorAll('[data-marker^="channels-filters/option("]')]
     .filter(visible);
-  const selectedFilters = filterNodes.filter((el) =>
-    el.getAttribute('aria-pressed') === 'true' ||
-    el.getAttribute('aria-selected') === 'true' ||
-    el.getAttribute('aria-checked') === 'true'
-  );
+  const filterLabels = filterNodes.map((el) => (el.innerText || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase());
+  const expectedFilterLabels = ['важные', 'все объявления', 'непрочитанные'];
+  const filterShapeKnown = filterNodes.length === expectedFilterLabels.length &&
+    [...filterLabels].sort().every((label, index) => label === expectedFilterLabels[index]);
+  const selectedFilters = filterNodes.filter((el) => {
+    const control = el.querySelector('input[type="checkbox"], input[type="radio"]');
+    return !!control?.checked || el.getAttribute('aria-pressed') === 'true' ||
+      el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-checked') === 'true';
+  });
   const list = marker('channels/list');
   const inbox = marker('desktop-messenger');
   const explicitEmpty = !!inbox && [...inbox.querySelectorAll('[data-marker]')]
@@ -229,11 +234,8 @@ _LIVE_SNAPSHOT_JS = r"""(expectedAccountName) => {
   const normalizeName = (value) => (value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
   const accountVerified = !!expectedAccountName && !!activeProfileName &&
     normalizeName(activeProfileName.innerText) === normalizeName(expectedAccountName);
-  const selectedFilter = selectedFilters.length === 1 ? selectedFilters[0] : null;
-  const selectedFilterLabel = selectedFilter ? (selectedFilter.innerText || '').trim() : '';
   const isThreadView = /^\/profile\/messenger\/channel\/[^/?#]+\/?$/.test(path);
-  const filterKnown = isThreadView || (!!selectedFilter &&
-    /^(все|все чаты|all)$/i.test(selectedFilterLabel));
+  const filterKnown = isThreadView || filterShapeKnown;
   const rowsHaveStableIds = channels.length > 0 && channels.every((row) => !!row.id);
   const messagesHaveIdentity = messageEvidence.length > 0 && messageEvidence.every((m) =>
     m.messageId && m.direction && m.at && (m.text || m.platform)
@@ -252,7 +254,7 @@ _LIVE_SNAPSHOT_JS = r"""(expectedAccountName) => {
     inbox_loaded: !!inbox && !loading,
     loading,
     filter_known: filterKnown,
-    filtered: !isThreadView && !!selectedFilter && !filterKnown,
+    filtered: !isThreadView && selectedFilters.length > 0,
     explicit_empty: explicitEmpty,
     channel_count: channels.length,
     rows_have_stable_ids: rowsHaveStableIds,
@@ -278,12 +280,11 @@ class LiveCDPReader:
     async def probe(self) -> dict[str, object]:
         try:
             from playwright.async_api import Error as PlaywrightError
-            from playwright.async_api import async_playwright
         except ImportError as exc:
             raise RuntimeError(
                 "Install optional browser dependency: pip install -e '.[browser]'"
             ) from exc
-        async with async_playwright() as pw:
+        async with local_cdp_playwright() as pw:
             try:
                 browser = await pw.chromium.connect_over_cdp(self.url, timeout=10000)
             except PlaywrightError:
@@ -304,12 +305,11 @@ class LiveCDPReader:
     async def read_chats(self) -> list[Chat]:
         try:
             from playwright.async_api import Error as PlaywrightError
-            from playwright.async_api import async_playwright
         except ImportError as exc:
             raise RuntimeError(
                 "Install optional browser dependency: pip install -e '.[browser]'"
             ) from exc
-        async with async_playwright() as pw:
+        async with local_cdp_playwright() as pw:
             try:
                 browser = await pw.chromium.connect_over_cdp(self.url, timeout=10000)
             except PlaywrightError:

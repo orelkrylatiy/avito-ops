@@ -54,8 +54,11 @@ Follow-up configuration and checks later on 2026-11-29:
 
 - The Work Chrome `--user-data-dir` and `--profile-directory` were verified from the live process arguments and saved in ignored `.env.local` with mode `0600`; no profile path or credential was committed.
 - `probe-cdp` connected to `127.0.0.1:9224` and reported one Avito tab. At this check the tab was on `/profile/pro/items`, not Messenger. A live `once` attempt stopped with the safe “open the Avito messenger inbox” guard and made no database ingestion.
+- `open-messenger` then reused the running Chrome (`launched_chrome=false`), navigated that existing Avito tab to `/profile/messenger`, and reported one Avito tab. It did not click any conversation. The visible account name was matched in-process and stored only in ignored `.env.local` for the account guard.
+- The messenger view showed three known checkbox filters (`Непрочитанные`, `Важные`, `Все объявления`), all unchecked. The adapter now recognizes this unfiltered state. A subsequent live `once` passed account and filter checks, then stopped at incomplete conversation coverage with no partial ingestion.
+- Chrome's stopped-browser launch path was covered with a mocked process/CDP test because the authorized Work profile was already running. The live process-launch branch was not exercised against the signed-in profile. The live Work process was confirmed to own both the configured profile and CDP port, so the flow will not launch a duplicate profile.
 - Humanizer Framework was pinned as an optional dependency and its synthetic `MockProvider` dry-run returned `status=ok`, one provider call, zero validation issues and `sent=false`. The aggregate Telegram preview returned zero pending tasks and `sent=0`; no Telegram transport or send was attempted.
-- Final offline checks: Avito Worker unit tests — 22 passed; Listing Harness — 15 passed; Humanizer Framework test suite — passed; Ruff check/format and package validator — passed.
+- Final offline checks after autonomous browser-session changes: Avito Worker unit tests — 25 passed; Listing Harness — 15 passed; Humanizer Framework test suite — passed; Ruff check/format and package validator — passed. A CLI bootstrap with a synthetic fixture created zero review tasks even with the private CDP environment loaded.
 
 ## Next evidence needed
 

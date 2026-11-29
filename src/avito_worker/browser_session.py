@@ -1,0 +1,269 @@
+"""Own the Work Chrome session lifecycle without bypassing its safety gates."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shutil
+import stat
+import subprocess
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from .guards import HumanRequired, ReconRequired, cdp_endpoint
+
+_MESSENGER_URL = "https://www.avito.ru/profile/messenger"
+_PROXY_KEYS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
+
+
+@asynccontextmanager
+async def local_cdp_playwright() -> AsyncIterator[Any]:
+    """Start Playwright with proxy variables removed only for local CDP access."""
+    previous = {key: os.environ.pop(key) for key in _PROXY_KEYS if key in os.environ}
+    try:
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            yield playwright
+    finally:
+        os.environ.update(previous)
+
+
+def chrome_command(
+    executable: str,
+    user_data_dir: str | Path,
+    profile_directory: str,
+    port: int,
+) -> list[str]:
+    """Build a normal Chrome launch command for the owner's existing profile."""
+    return [
+        executable,
+        f"--user-data-dir={Path(user_data_dir).expanduser()}",
+        f"--profile-directory={profile_directory}",
+        f"--remote-debugging-port={port}",
+        "--remote-debugging-address=127.0.0.1",
+        "--no-first-run",
+        "--no-default-browser-check",
+        _MESSENGER_URL,
+    ]
+
+
+def _profile_path(user_data_dir: str | None) -> Path:
+    if not user_data_dir:
+        raise HumanRequired(
+            "Set AVITO_CHROME_USER_DATA_DIR in the private local environment before launching Chrome."
+        )
+    path = Path(user_data_dir).expanduser().resolve()
+    try:
+        info = path.stat()
+    except OSError:
+        raise HumanRequired(
+            "The configured Chrome profile directory is unavailable."
+        ) from None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise HumanRequired(
+            "The configured Chrome profile must be a directory owned by this user."
+        )
+    return path
+
+
+def _running_chrome_uses_profile(profile: Path, cdp_port: int | None = None) -> bool:
+    proc_root = Path("/proc")
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return True
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw_args = entry.joinpath("cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        args = [arg.decode(errors="replace") for arg in raw_args if arg]
+        joined = " ".join(args)
+        if not any(token in joined.lower() for token in ("chrome", "chromium")):
+            continue
+        candidates: list[str] = []
+        for index, arg in enumerate(args):
+            if arg.startswith("--user-data-dir="):
+                candidates.append(arg.split("=", 1)[1])
+            elif arg == "--user-data-dir" and index + 1 < len(args):
+                candidates.append(args[index + 1])
+        # Some Work launchers expose a single combined argv[0] in /proc.
+        for match in re.finditer(
+            r"--user-data-dir=(?:'([^']+)'|\"([^\"]+)\"|(\S+))", joined
+        ):
+            candidates.append(
+                next(value for value in match.groups() if value is not None)
+            )
+        for candidate in candidates:
+            try:
+                same_profile = Path(candidate).expanduser().resolve() == profile
+                if not same_profile:
+                    continue
+                if cdp_port is None:
+                    return True
+                ports = [
+                    arg.split("=", 1)[1]
+                    for arg in args
+                    if arg.startswith("--remote-debugging-port=")
+                ]
+                ports.extend(
+                    match.group(1)
+                    for match in re.finditer(r"--remote-debugging-port=(\d+)", joined)
+                )
+                if str(cdp_port) in ports:
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def _chrome_executable() -> str:
+    for name in (
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+    ):
+        executable = shutil.which(name)
+        if executable:
+            return executable
+    fallback = Path("/opt/google/chrome/chrome")
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    raise HumanRequired(
+        "Chrome executable was not found; open the Work Chrome manually once."
+    )
+
+
+async def ensure_messenger_open(
+    cdp_url: str,
+    user_data_dir: str | None,
+    profile_directory: str = "Default",
+) -> dict[str, object]:
+    """Reuse the Work Chrome or launch it, then open only the Messenger inbox.
+
+    The function never clicks a conversation, sends text, logs in, or closes
+    another tab. An ambiguous Chrome/profile state stops for manual handling.
+    """
+    endpoint = cdp_endpoint(cdp_url)
+    parsed = urlparse(endpoint)
+    port = parsed.port
+    if not port:
+        raise ValueError("The local CDP endpoint must include a port")
+
+    launched = False
+    profile = _profile_path(user_data_dir)
+    async with local_cdp_playwright() as playwright:
+        from playwright.async_api import Error as PlaywrightError
+
+        try:
+            browser = await playwright.chromium.connect_over_cdp(endpoint, timeout=5000)
+        except PlaywrightError:
+            if _running_chrome_uses_profile(profile):
+                raise ReconRequired(
+                    "The Work Chrome profile is already running but CDP is unavailable; "
+                    "restart it with the configured Work launcher."
+                ) from None
+            command = chrome_command(
+                _chrome_executable(), profile, profile_directory, port
+            )
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except OSError:
+                raise ReconRequired(
+                    "Chrome could not be started with the configured profile."
+                ) from None
+            launched = True
+            browser = None
+            for _ in range(40):
+                if process.returncode is not None:
+                    raise ReconRequired(
+                        "Chrome exited before its local CDP endpoint became ready."
+                    ) from None
+                await asyncio.sleep(0.5)
+                try:
+                    browser = await playwright.chromium.connect_over_cdp(
+                        endpoint, timeout=1000
+                    )
+                    break
+                except PlaywrightError:
+                    continue
+            if browser is None:
+                raise ReconRequired(
+                    f"Chrome was started (pid {process.pid}) but its local CDP endpoint did not become ready."
+                ) from None
+
+        try:
+            if not _running_chrome_uses_profile(profile, port):
+                raise HumanRequired(
+                    "The configured CDP endpoint is not served by the configured Work Chrome profile."
+                )
+            pages = [page for context in browser.contexts for page in context.pages]
+            avito_pages = [
+                page
+                for page in pages
+                if urlparse(page.url).hostname in {"avito.ru", "www.avito.ru"}
+            ]
+            if len(avito_pages) > 1:
+                raise ReconRequired(
+                    "More than one Avito tab is open. Leave one tab for the Messenger Worker."
+                )
+            if avito_pages:
+                page = avito_pages[0]
+            elif browser.contexts:
+                page = await browser.contexts[0].new_page()
+            else:
+                raise ReconRequired("Chrome has no usable browser context.")
+
+            current = urlparse(page.url)
+            if (
+                current.scheme != "https"
+                or current.hostname != "www.avito.ru"
+                or current.path != "/profile/messenger"
+            ):
+                await page.goto(
+                    _MESSENGER_URL, wait_until="domcontentloaded", timeout=30000
+                )
+            await page.wait_for_load_state("domcontentloaded", timeout=10000)
+            final = urlparse(page.url)
+            if final.hostname not in {"avito.ru", "www.avito.ru"}:
+                raise ReconRequired(
+                    "Avito redirected the browser outside its expected origin."
+                )
+            if re.match(r"^/(?:profile/login|registration)(?:/|$)", final.path):
+                raise HumanRequired(
+                    "Avito needs manual login in the visible Work Chrome."
+                )
+            if final.path.rstrip("/") != "/profile/messenger":
+                raise ReconRequired(
+                    "Avito did not open the expected Messenger inbox page."
+                )
+            return {
+                "status": "messenger_open",
+                "launched_chrome": launched,
+                "avito_tabs": 1,
+                "path": "/profile/messenger",
+                "clicked_conversations": False,
+            }
+        finally:
+            await browser.close()

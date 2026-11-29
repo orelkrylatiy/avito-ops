@@ -16,6 +16,7 @@
 - **G2: guarded preflight only.** `CDPReader` validates the live view and refuses partial ingestion with `ReconRequired`. Bootstrap/once against a non-empty live inbox are not yet safe.
 - Offline Harness remains available independently; its Slovak Unicode round-trip test exercises deterministic preparation only and creates no listing.
 - Humanizer Framework is pinned as an optional dependency for a synthetic MockProvider dry-run. This validates package wiring only; it does not draft from Avito messages. Telegram transport remains unimplemented, and no messages are sent.
+- Work Chrome session preparation is automated: the CLI reuses the running profile or starts Chrome with that profile when stopped, then opens only the Messenger inbox. Live `once` passed the configured account and unfiltered-state guards but remains blocked at complete conversation coverage; no message history was ingested. Launching a second Chrome process against an already-running profile is refused.
 
 The local agent should complete only G1/G2 first. No G3–G6 implementation until G2 has real evidence.
 

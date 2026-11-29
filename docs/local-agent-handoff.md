@@ -35,8 +35,10 @@ it uses `MockProvider`, disables framework telemetry for this command, and emits
 metadata only. No live conversation text is passed to Humanizer. Telegram has no
 transport configured; do not add credentials or send notifications before G2
 acceptance. The local `.env.local` stores the Work Chrome CDP/profile settings
-and is ignored by Git. Its profile path is informational: this worker attaches
-to the already running Chrome and does not launch it.
+and expected seller name, and is ignored by Git. `open-messenger` reuses the running Chrome or starts it
+with that profile if it is stopped. Live `once`/`bootstrap`/`watch` do the same
+before inspecting the inbox. The flow opens only the inbox route, never clicks
+conversation rows, and leaves login/security challenges for the owner.
 
 ## Non-goals
 

@@ -5,9 +5,13 @@ import os
 import stat
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from avito_worker.adapters import FixtureReader, normalize_live_snapshot
+from avito_worker.browser_session import chrome_command, ensure_messenger_open
+from avito_worker.cli import parser
 from avito_worker.core import run_once
 from avito_worker.guards import (
     HumanRequired,
@@ -290,6 +294,24 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(result["telegram_transport"], "disabled")
         self.assertNotIn("chat_id", result)
 
+    def test_chrome_launcher_uses_existing_profile_and_loopback_cdp(self):
+        command = chrome_command(
+            "/usr/bin/google-chrome", "/private/profile", "Default", 9224
+        )
+        self.assertEqual(command[0], "/usr/bin/google-chrome")
+        self.assertIn("--user-data-dir=/private/profile", command)
+        self.assertIn("--profile-directory=Default", command)
+        self.assertIn("--remote-debugging-port=9224", command)
+        self.assertIn("--remote-debugging-address=127.0.0.1", command)
+        self.assertEqual(command[-1], "https://www.avito.ru/profile/messenger")
+
+    def test_live_cli_uses_private_expected_account_setting_by_default(self):
+        with patch.dict(
+            os.environ, {"AVITO_EXPECTED_ACCOUNT_NAME": "Synthetic Seller"}
+        ):
+            args = parser().parse_args(["once", "--cdp", "http://127.0.0.1:9224"])
+        self.assertEqual(args.expected_account_name, "Synthetic Seller")
+
     def test_repeated_text_distinct_ids_and_durable_restart(self):
         self.run_reader("inbox-initial.json", bootstrap=True)
         chat = Chat(
@@ -338,6 +360,83 @@ class WorkerTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 cdp_endpoint(url)
+
+
+class BrowserSessionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_starts_profile_when_cdp_is_down_and_opens_only_inbox(self):
+        try:
+            from playwright.async_api import Error as PlaywrightError
+        except ImportError:
+            self.skipTest("Playwright optional dependency is not installed")
+
+        class Page:
+            url = "about:blank"
+
+            async def goto(self, url, **_kwargs):
+                self.url = url
+
+            async def wait_for_load_state(self, *_args, **_kwargs):
+                return None
+
+        class Context:
+            def __init__(self, page):
+                self.pages = [page]
+
+            async def new_page(self):
+                return self.pages[0]
+
+        class Browser:
+            def __init__(self, page):
+                self.contexts = [Context(page)]
+                self.closed = False
+
+            async def close(self):
+                self.closed = True
+
+        page = Page()
+        browser = Browser(page)
+        chromium = type("Chromium", (), {})()
+        chromium.connect_over_cdp = AsyncMock(
+            side_effect=[PlaywrightError("offline"), browser]
+        )
+        playwright = type("Playwright", (), {"chromium": chromium})()
+
+        @asynccontextmanager
+        async def fake_playwright():
+            yield playwright
+
+        with tempfile.TemporaryDirectory() as profile:
+            process = type("Process", (), {"pid": 4321, "returncode": None})()
+            with (
+                patch(
+                    "avito_worker.browser_session.local_cdp_playwright", fake_playwright
+                ),
+                patch(
+                    "avito_worker.browser_session._running_chrome_uses_profile",
+                    side_effect=[False, True],
+                ),
+                patch(
+                    "avito_worker.browser_session._chrome_executable",
+                    return_value="/usr/bin/chrome",
+                ),
+                patch(
+                    "avito_worker.browser_session.asyncio.create_subprocess_exec",
+                    new=AsyncMock(return_value=process),
+                ) as launch,
+                patch("avito_worker.browser_session.asyncio.sleep", new=AsyncMock()),
+            ):
+                result = await ensure_messenger_open(
+                    "http://127.0.0.1:9224", profile, "Default"
+                )
+
+        self.assertTrue(result["launched_chrome"])
+        self.assertEqual(result["path"], "/profile/messenger")
+        self.assertFalse(result["clicked_conversations"])
+        self.assertTrue(browser.closed)
+        self.assertIn("--remote-debugging-address=127.0.0.1", launch.await_args.args)
+        self.assertEqual(
+            launch.await_args.args[-1], "https://www.avito.ru/profile/messenger"
+        )
 
 
 if __name__ == "__main__":
