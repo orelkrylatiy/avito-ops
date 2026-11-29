@@ -3,9 +3,9 @@
 ## Scope
 
 Read Avito Messenger through the account owner's dedicated browser, store verified
-conversation events locally, route each dialog to an explicitly configured listing,
-and later prepare review-only replies. Listing Harness remains a separate assisted
-workflow.
+conversation events locally, route each dialog to an explicitly configured persona,
+and later prepare review-only replies. Listing Harness is a separate, on-demand
+workflow used only when the owner explicitly requests ad preparation or editing.
 
 ## Current execution paths
 
@@ -82,16 +82,58 @@ stable message records. It must not be weakened to ingest partial snapshots.
 - Systemd files are disabled templates for list-only observation. VPS deployment
   has not been validated.
 
+## Private sales configuration and persona resolution
+
+Real account and sales context is runtime data, not source code or tracked
+repository content. The default local layout is:
+
+~~~text
+.avito-local/
+  sales-playbook.md       # shared sales strategy for configured accounts
+  listings.json           # Avito listing IDs/titles/aliases -> persona_id
+  personas/
+    <persona_id>.json     # facts, offer, positioning, voice and automation
+  worker.sqlite3          # verified per-chat state
+~~~
+
+The listing router reads only the route manifest. A unique exact title/alias
+match selects a persona ID; listing_config.py loads that persona's JSON from
+the configured private persona directory. The persona file is the sole source
+for its approved facts, offer, niche positioning, business rules, voice,
+examples and follow-up settings. One private shared sales-playbook file is
+loaded separately and supplied to every configured persona. No tutor facts,
+prices, contact handles, persona copy or account-specific instructions belong
+in Python/JavaScript constants, tracked docs or real test fixtures.
+
+Paths are configurable with AVITO_LISTING_CONFIG_PATH, AVITO_PERSONA_DIR
+and AVITO_SALES_PLAYBOOK_PATH. For another Avito account, point the listing
+config and persona directory at that account's private files; the shared
+strategy path can remain common. The entire .avito-local/ directory is
+Git-ignored. docs/examples/ contains placeholders only.
+
+Schema v2 listing manifests contain routing fields only: id, name, aliases,
+persona_id, enabled and timezone. Persona JSON schema v1 contains language,
+humanizer_profile, domain, facts, offer, business_rules, persona_instructions,
+voice, voice_examples and automation. Legacy inline schema v1 is read only
+for migration; repository playbook_id loading has been removed. See
+docs/contracts.md.
+
+The Messenger Worker and Listing Harness are independent. The Harness is
+invoked only for an explicit ad-creation/editing task; it is never part of
+inbox polling, persona selection, Sales Engine or reply generation.
+
 ## Sales decision, conversation state and generation
 
-`listing_config.py` loads approved listing facts, typed offer terms, voice
-preferences and the Markdown Playbook selected by exact `playbook_id`.
-`sales_engine.py` owns `SalesRuntimeContext`, stage/action selection, price and
-trial rules, verified scheduling/contact constraints, refusal/opt-out handling,
-follow-up eligibility and the dynamic SalesPlan. It checks a narrow set of
-high-confidence latest-message signals (price/trial/scheduling questions,
-price objections, refusal and explicit opt-out); unknown intent falls back to
-the saved stage. It has no Humanizer or browser dependency.
+listing_config.py loads the private route manifest, selected persona and
+shared private sales strategy. sales_engine.py owns SalesRuntimeContext,
+deterministic stage/action selection, price and trial validation, verified
+scheduling/contact constraints, refusal/opt-out handling, follow-up eligibility
+and the dynamic SalesPlan. It checks a narrow set of high-confidence
+latest-message signals (price/trial/scheduling questions, price objections,
+refusal and explicit opt-out); unknown intent falls back to the saved stage.
+It has no Humanizer or browser dependency. Generic safety and validation logic
+may remain in code; commercial facts and persona-specific sales instructions
+must remain external data.
 
 `store.py` persists typed state per verified chat/listing. It invalidates state
 if the chat is ingested under another listing or its cached listing route changes.
