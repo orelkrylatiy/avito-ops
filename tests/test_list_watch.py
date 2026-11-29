@@ -13,15 +13,26 @@ class ListWatchTests(unittest.IsolatedAsyncioTestCase):
         store.observe_channels.return_value = {'visible_rows': 1, 'newly_observed_channels': 0, 'unread_activity_signals': 1}
         reader = MagicMock()
         reader.read_rows = AsyncMock(return_value=[SimpleNamespace(incoming_unread=True)])
+        async def wait_forever(*_args):
+            await asyncio.Future()
+
+        real_sleep = asyncio.sleep
+
+        async def cancel_after_task_starts(_delay):
+            await real_sleep(0)
+            raise asyncio.CancelledError
+
         with (patch('avito_worker.cli.Store', return_value=store),
               patch('avito_worker.cli.ConversationListReader', return_value=reader),
+              patch('avito_worker.cli._socket_diagnostics_loop', new=AsyncMock(side_effect=wait_forever)) as socket_loop,
               patch('avito_worker.cli.verify_configured_chrome_profile') as verify,
-              patch('avito_worker.cli.asyncio.sleep', new=AsyncMock(side_effect=asyncio.CancelledError)) as sleep):
+              patch('avito_worker.cli.asyncio.sleep', new=AsyncMock(side_effect=cancel_after_task_starts)) as sleep):
             with self.assertRaises(asyncio.CancelledError):
                 await execute(args)
         verify.assert_called_once()
         store.observe_channels.assert_called_once()
         store.close.assert_called_once()
+        socket_loop.assert_awaited_once()
         self.assertGreater(sleep.await_args.args[0], 0)
         self.assertLessEqual(sleep.await_args.args[0], 60)
 
@@ -32,3 +43,9 @@ class ListWatchTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, '>=60'):
                 await execute(args)
         store.close.assert_called_once()
+
+    def test_socket_diagnostics_enabled_by_default_and_can_be_disabled(self):
+        enabled = parser().parse_args(['list-watch'])
+        disabled = parser().parse_args(['list-watch', '--no-socket-diagnostics'])
+        self.assertFalse(enabled.no_socket_diagnostics)
+        self.assertTrue(disabled.no_socket_diagnostics)

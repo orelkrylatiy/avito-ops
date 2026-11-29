@@ -48,6 +48,7 @@ def parser() -> argparse.ArgumentParser:
         if name == "list-watch":
             cmd.add_argument("--interval", type=int, default=300, help="Seconds between completed scans (minimum 60)")
             cmd.add_argument("--adaptive", action="store_true", help="Check every minute for five minutes after an unread signal; otherwise 7–10 minutes")
+            cmd.add_argument("--no-socket-diagnostics", action="store_true", help="Disable passive WebSocket metadata logging")
         cmd.add_argument(
             "--expected-account-name",
             default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
@@ -166,29 +167,44 @@ async def execute(args: argparse.Namespace) -> None:
             if args.action == "list-watch" and args.adaptive:
                 from .cadence import AdaptiveListCadence
                 cadence = AdaptiveListCadence()
-            while True:
-                scan_started = time.monotonic()
-                verify_configured_chrome_profile(
-                    os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
-                    os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY"),
-                    cdp_url,
+            socket_task = None
+            if args.action == "list-watch" and not args.no_socket_diagnostics:
+                socket_task = asyncio.create_task(
+                    _socket_diagnostics_loop(cdp_url, args.expected_account_name or "",
+                                             Path(args.db).absolute().parent / "socket-diagnostics"),
+                    name="avito-socket-diagnostics",
                 )
-                rows = await reader.read_rows()
-                result = store.observe_channels(rows, bootstrap=args.action == "list-bootstrap")
-                result["unread_candidates"] = sum(row.incoming_unread for row in rows)
-                LOGGER.info(
-                    "channel_list_scan visible_rows=%d newly_observed_channels=%d "
-                    "unread_activity_signals=%d unread_candidates=%d scope=visible_rows_only",
-                    result["visible_rows"], result["newly_observed_channels"],
-                    result["unread_activity_signals"], result["unread_candidates"],
-                )
-                print(json.dumps(result, ensure_ascii=False), flush=True)
-                if args.action != "list-watch":
-                    return
-                delay = cadence.next_delay(new_signal=result["unread_activity_signals"] > 0) if cadence else args.interval
-                wait = max(1.0, delay - (time.monotonic() - scan_started))
-                LOGGER.info("next_list_scan_in_seconds=%.1f cycle_seconds=%d mode=%s", wait, delay, "adaptive" if cadence else "fixed")
-                await asyncio.sleep(wait)
+            try:
+                while True:
+                    scan_started = time.monotonic()
+                    verify_configured_chrome_profile(
+                        os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                        os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY"),
+                        cdp_url,
+                    )
+                    rows = await reader.read_rows()
+                    result = store.observe_channels(rows, bootstrap=args.action == "list-bootstrap")
+                    result["unread_candidates"] = sum(row.incoming_unread for row in rows)
+                    LOGGER.info(
+                        "channel_list_scan visible_rows=%d newly_observed_channels=%d "
+                        "unread_activity_signals=%d unread_candidates=%d scope=visible_rows_only",
+                        result["visible_rows"], result["newly_observed_channels"],
+                        result["unread_activity_signals"], result["unread_candidates"],
+                    )
+                    print(json.dumps(result, ensure_ascii=False), flush=True)
+                    if args.action != "list-watch":
+                        return
+                    delay = cadence.next_delay(new_signal=result["unread_activity_signals"] > 0) if cadence else args.interval
+                    wait = max(1.0, delay - (time.monotonic() - scan_started))
+                    LOGGER.info("next_list_scan_in_seconds=%.1f cycle_seconds=%d mode=%s", wait, delay, "adaptive" if cadence else "fixed")
+                    await asyncio.sleep(wait)
+            finally:
+                if socket_task is not None:
+                    socket_task.cancel()
+                    try:
+                        await socket_task
+                    except asyncio.CancelledError:
+                        pass
         if args.action == "telegram-dry-run":
             from .notifications import telegram_dry_run
 
@@ -242,6 +258,31 @@ async def execute(args: argparse.Namespace) -> None:
             await asyncio.sleep(args.interval)
     finally:
         store.close()
+
+
+async def _socket_diagnostics_loop(cdp_url: str, expected_account_name: str,
+                                  directory: Path) -> None:
+    """Keep passive, metadata-only socket observation running alongside list-watch."""
+    from .socket_diagnostics import observe_sockets
+
+    while True:
+        try:
+            result = await observe_sockets(cdp_url, expected_account_name, directory,
+                                           duration=300, retention_hours=24)
+            counts = result["counts"]
+            LOGGER.info(
+                "socket_diagnostics status=ok received=%d sent=%d created=%d closed=%d "
+                "dropped=%d log=%s wakeups_enabled=false",
+                counts["received"], counts["sent"], counts["created"], counts["closed"],
+                result["dropped_records"], result["log_file"],
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Exception details may contain endpoint or page data; log only the type.
+            LOGGER.warning("socket_diagnostics status=unavailable error_type=%s retry_seconds=30",
+                           type(exc).__name__)
+            await asyncio.sleep(30)
 
 
 def main() -> None:

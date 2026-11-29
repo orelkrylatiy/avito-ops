@@ -50,6 +50,10 @@ configured by `AVITO_DB_PATH` in `.env.local`.
 It requires the configured Chrome and manually authenticated Avito tab to be
 available. This is list metadata monitoring only; it does not read full messages,
 generate replies, send follow-ups, restart Chrome or solve login challenges.
+The foreground `list-watch` also records passive WebSocket metadata in bounded
+five-minute windows under `.avito-local/socket-diagnostics/`; use
+`--no-socket-diagnostics` to disable this. Socket frames are not interpreted as
+messages or used to wake processing.
 
 The previous service logs remain available with
 `journalctl --user -u avito-observer.service -n 20 --no-pager`. An unread candidate

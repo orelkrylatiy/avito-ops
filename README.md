@@ -21,15 +21,17 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 
 **Not working yet:** per-message ingestion/deduplication, full conversation coverage, WebSocket wake-up consumer, Telegram integration, AI composer, sending messages. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
-Optional passive socket diagnostics can be run with the same database as the list
-observer, so its process lock prevents concurrent access:
+The regular `list-watch` command (including `./scripts/run-worker.sh`) now starts
+passive WebSocket metadata logging in the background. It records consecutive
+five-minute observation windows alongside list scans. Use `--no-socket-diagnostics`
+to disable it. A one-off bounded diagnostic run is also available:
 
 ```bash
 set -a; source .env.local; set +a
 avito-worker --db .avito-local/recon-2026-11-29.sqlite3 socket-diagnostics --duration 30
 ```
 
-The command records only bounded metadata in the private
+Both modes record only bounded metadata in the private
 `.avito-local/socket-diagnostics/` directory, never frame values, URLs, tokens or
 message text. It keeps at most 10 files of 256 KiB; files older than the selected
 retention (24 hours by default) are deleted when diagnostics next run. Existing
@@ -93,14 +95,15 @@ browser. The current live reader still refuses incomplete conversation data.
 | `open-messenger` | Reuse/start the configured Work Chrome and open the inbox page |
 | `list-bootstrap` | Seed IDs from currently visible rows; creates no message tasks |
 | `list-once` | Record visible rows and report previously unseen stable channel IDs |
-| `list-watch --adaptive` | Foreground list observer with an adaptive interval; no replies |
+| `list-watch --adaptive` | Foreground list observer with an adaptive interval and passive socket metadata logging; no replies |
 
 The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
 
 To run list monitoring directly in a terminal, configure `.env.local`, bootstrap
 the intended database once with `list-bootstrap`, and run `./scripts/run-worker.sh`.
 The script is explicitly list-only; `./scripts/run-worker.sh full` fails because
-full messaging is not ready. Stop with Ctrl+C. Do not run another worker against
+full messaging is not ready. It does not ingest message bodies or answer clients;
+socket logs are diagnostic only. Stop with Ctrl+C. Do not run another worker against
 the same browser profile or database. The adaptive mode schedules scan starts
 7–10 minutes apart, or one minute apart for five minutes after a new unread
 activity signal. This is polling cadence only, not a follow-up timer: signals
