@@ -1,7 +1,7 @@
 # Delivery milestones and current readiness
 
 Last reviewed: **2026-11-30**  
-Repository head reviewed: `282476993a5c612dbbb31afb1b9d2ea6d76cbd54`
+Base main reviewed: `c7e80580a86ff7fa8b5b9f8d00cd9a8e5e79ab1e`
 
 ## Gate status
 
