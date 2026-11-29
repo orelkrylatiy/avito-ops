@@ -2,9 +2,11 @@
 
 Live inbox parsing and sending intentionally require local reconnaissance.
 """
+
 import argparse
 import asyncio
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -13,40 +15,92 @@ from .adapters import CDPReader, FixtureReader
 from .core import run_once
 from .store import Store
 
+LOGGER = logging.getLogger("avito_worker")
+
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="avito-worker")
-    p.add_argument("--db", default=os.environ.get("AVITO_DB_PATH", ".avito-local/worker.sqlite3"))
+    p.add_argument(
+        "--db", default=os.environ.get("AVITO_DB_PATH", ".avito-local/worker.sqlite3")
+    )
     commands = p.add_subparsers(dest="action", required=True)
     for name in ("bootstrap", "once", "watch"):
         cmd = commands.add_parser(name)
-        cmd.add_argument("--fixture", help="Offline normalized fixture; no real browser")
-        cmd.add_argument("--cdp", help="Local Chrome CDP endpoint; currently inspection-only")
+        cmd.add_argument(
+            "--fixture", help="Offline normalized fixture; no real browser"
+        )
+        cmd.add_argument(
+            "--cdp", help="Local Chrome CDP endpoint for read-only inbox inspection"
+        )
+        cmd.add_argument(
+            "--expected-account-name",
+            help="Exact visible seller/profile name; required for live inbox verification",
+        )
         if name == "watch":
             cmd.add_argument("--interval", type=int, default=900)
     probe = commands.add_parser("probe-cdp")
-    probe.add_argument("--cdp", default="http://127.0.0.1:9222")
+    probe.add_argument(
+        "--cdp", default=os.environ.get("AVITO_CDP_URL", "http://127.0.0.1:9222")
+    )
+    humanizer = commands.add_parser("humanizer-dry-run")
+    humanizer.add_argument(
+        "--fixture", required=True, help="Synthetic conversation fixture"
+    )
+    commands.add_parser("telegram-dry-run")
     commands.add_parser("tasks")
     return p
 
 
 async def execute(args: argparse.Namespace) -> None:
+    if args.action == "humanizer-dry-run":
+        from .humanizer import run_fixture_dry_run
+
+        print(json.dumps(run_fixture_dry_run(args.fixture), ensure_ascii=False))
+        return
     if args.action == "probe-cdp":
-        print(json.dumps(await CDPReader(args.cdp).probe(), ensure_ascii=False))
+        result = await CDPReader(args.cdp).probe()
+        LOGGER.info(
+            "cdp_probe reachable=%s avito_tabs=%s",
+            result.get("cdp_reachable", False),
+            result.get("avito_tabs", 0),
+        )
+        print(json.dumps(result, ensure_ascii=False))
         return
     store = Store(Path(args.db))
     try:
+        if args.action == "telegram-dry-run":
+            from .notifications import telegram_dry_run
+
+            summary = telegram_dry_run(store.tasks())
+            LOGGER.info(
+                "telegram_preview pending_review_tasks=%d sent=0",
+                summary["pending_review_tasks"],
+            )
+            print(json.dumps(summary, ensure_ascii=False))
+            return
         if args.action == "tasks":
             # Prints identifiers only; never dump private message text.
             print(json.dumps(store.tasks(), ensure_ascii=False))
             return
-        if bool(args.fixture) == bool(args.cdp):
+        cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
+        if bool(args.fixture) == bool(cdp_url):
             raise ValueError("Choose exactly one source: --fixture or --cdp")
-        reader = FixtureReader(args.fixture) if args.fixture else CDPReader(args.cdp)
+        reader = (
+            FixtureReader(args.fixture)
+            if args.fixture
+            else CDPReader(cdp_url, expected_account_name=args.expected_account_name)
+        )
         if args.action == "watch" and args.interval < 60:
             raise ValueError("Watch interval must be >=60 seconds")
         while True:
             result = await run_once(reader, store, bootstrap=args.action == "bootstrap")
+            LOGGER.info(
+                "worker_pass action=%s chats=%d new_messages=%d review_tasks=%d",
+                args.action,
+                result["chats"],
+                result["new_messages"],
+                result["review_tasks"],
+            )
             print(json.dumps(result, ensure_ascii=False), flush=True)
             if args.action != "watch":
                 return
@@ -56,6 +110,9 @@ async def execute(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
     try:
         asyncio.run(execute(parser().parse_args()))
     except (RuntimeError, ValueError, OSError) as exc:
@@ -66,4 +123,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

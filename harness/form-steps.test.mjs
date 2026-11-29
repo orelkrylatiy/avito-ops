@@ -50,3 +50,13 @@ test('generated code is a function and safely preserves quoted text',async()=>{
  const fn=Function('return ('+code+')')();
  await fn(x.page);assert.equal(x.values.get(title),value);
 });
+test('Slovak-language text stays deterministic across Unicode and paragraphs',async()=>{
+ const x=fake();
+ const slovakTitle='Словацкий язык — офлайн-тест';
+ const slovakDescription='Тестовая строка: Dobrý deň.\nВторая строка: ď, ľ, š, ž.';
+ const code=renderFormCode({operation:'create',fields:{title:slovakTitle,description:slovakDescription}},[],'fill');
+ const fn=Function('return ('+code+')')();
+ await fn(x.page);
+ assert.equal(x.values.get(title),slovakTitle);
+ assert.equal(x.values.get(description),slovakDescription);
+});

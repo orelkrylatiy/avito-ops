@@ -3,6 +3,7 @@
 The future live adapter must provide stable chat and message IDs. If a
 reliable direction or identity cannot be established, fail closed.
 """
+
 from dataclasses import dataclass
 from typing import Literal
 
@@ -33,6 +34,5 @@ class Chat:
     def __post_init__(self) -> None:
         if not self.chat_id:
             raise ValueError("Stable chat_id required")
-        if len(set(m.message_id for m in self.messages)) != len(self.messages):
+        if len({m.message_id for m in self.messages}) != len(self.messages):
             raise ValueError("Duplicate message IDs in chat snapshot")
-

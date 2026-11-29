@@ -7,9 +7,10 @@ Turn the scaffold into a **reliable read-only browser inbox observer** for the o
 ## Current repository state (2026-11-29)
 
 - Legacy frontend, FastAPI backend, resale/outreach, old n8n workflows and historical tests were intentionally removed from this proposed refactor. Their history remains recoverable from Git.
-- `src/avito_worker/` has validated fixture reader, CLI, SQLite, safety guards and an intentionally unimplemented live CDP reader.
+- `src/avito_worker/` has validated fixture reader, CLI, SQLite, safety guards and a read-only live CDP reader that fails closed unless the expected visible profile name matches and inbox coverage/identity are verified.
 - `harness/` plus the listing creation skill were preserved for authorized listing work.
-- No real Avito login, actual inbox read, socket inspection or message send has been performed by this change.
+- On 2026-11-29, the owner authorized read-only reconnaissance through the already authenticated Chrome. DOM and sanitized WebSocket metadata were inspected; no message text, socket payloads, credentials or screenshots were retained. One conversation whose last seller message showed a read receipt was opened; whether that changed unread state was not measured. No message was sent and no inbox data was ingested.
+- Reconnaissance is documented in `docs/reports/2026-11-29-browser-recon.md`. The current page does not expose stable message IDs, explicit direction/timestamps or complete inbox coverage in its visible DOM. `CDPReader.read_chats()` requires an expected visible account name, then raises `ReconRequired` rather than importing partial data.
 
 ## Required investigation: research before implementation
 
@@ -24,6 +25,18 @@ Start by reading `AGENTS.md` and `docs/recon-playbook.md`. Work in a dedicated u
 7. Run `bootstrap` manually once, then `once` twice on an authorized account. Confirm zero replay tasks and reproducible fresh detection. Collect *redacted* evidence only.
 8. Verify the built-in POSIX **single-instance** database lock and add bounded retry for read-only browser operations. Do not retry sends.
 9. Only after a stable reader: Telegram **notifications**; then policy-based draft composer with approved school facts; then gated sending, separately reviewed.
+
+## Local Humanizer integration status (2026-11-29)
+
+Humanizer Framework is pinned as an optional dependency at commit
+`6e931d0da7f84f809728c61fb894fca667fc40cb`. The only enabled integration is
+`avito-worker humanizer-dry-run --fixture tests/fixtures/humanizer-dry-run.json`;
+it uses `MockProvider`, disables framework telemetry for this command, and emits
+metadata only. No live conversation text is passed to Humanizer. Telegram has no
+transport configured; do not add credentials or send notifications before G2
+acceptance. The local `.env.local` stores the Work Chrome CDP/profile settings
+and is ignored by Git. Its profile path is informational: this worker attaches
+to the already running Chrome and does not launch it.
 
 ## Non-goals
 

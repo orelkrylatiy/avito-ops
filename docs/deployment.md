@@ -15,7 +15,7 @@ Do not run two Chrome processes using the same profile. A profile holds credenti
 
 ## Safety and remote access
 
-Chrome CDP at `127.0.0.1:9222` only. If worker and browser run on separate hosts, use a tunnel that exposes the remote endpoint at local loopback; **do not** bind CDP to `0.0.0.0`. Remote Chrome MCP is an optional isolated Chrome host with noVNC handoff, **not installed or required by this project**; review its own security assumptions before deploying.
+Chrome CDP at `127.0.0.1:<configured-port>` only. The current Work browser uses `9224`, recorded in the ignored local `.env.local`; the generic example uses `9222`. If worker and browser run on separate hosts, use a tunnel that exposes the remote endpoint at local loopback; **do not** bind CDP to `0.0.0.0`. Remote Chrome MCP is an optional isolated Chrome host with noVNC handoff, **not installed or required by this project**; review its own security assumptions before deploying.
 
 When Avito requests login/MFA/CAPTCHA, stop; owner handles it manually in the same visible session. Resume only after fresh account-state verification. No captcha-solving module and no anti-bot circumvention.
 

@@ -2,7 +2,7 @@
 
 Small, local-first project for the owner of an Avito account. **No Avito Developer API, no React app, no FastAPI backend.** Two deliberately separate workflows:
 
-1. **Messenger Worker (primary):** periodic browser-based inbox inspection, stable IDs, SQLite ingestion, human review queue. Live DOM/WebSocket reconciliation and sending are **not implemented yet**; the next local agent must observe the user's real page first.
+1. **Messenger Worker (primary):** periodic browser-based inbox inspection, stable IDs, SQLite ingestion, human review queue. `CDPReader` now inspects the authorized inbox read-only and fails closed; live ingestion is still blocked until Avito exposes a verified complete conversation set and stable message IDs, direction and timestamps.
 2. **Listing Harness (secondary):** preserved Node helper, manifest, ledger and Playwright CLI instructions for preparation and carefully authorized publication/editing. It never silently pays or promotes.
 
 ## What is actually working now
@@ -11,10 +11,10 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 - Explicit initial history bootstrap to avoid responding to old messages.
 - Idempotent storage of messages and review tasks (SQLite uniqueness).
 - Distinguish inbound from outbound, never answer your own outgoing message.
-- Optional read-only CDP connectivity probe to a Chrome on localhost.
+- Read-only CDP connectivity and inbox-state probe against the user's existing Chrome.
 - Existing listing Harness and its offline tests.
 
-**Not working yet:** live Avito message parser, WS event consumer, Telegram integration, AI composer, sending messages, VPS deployment integration. No selectors or undocumented private endpoints are claimed to work. A probe only confirms a reachable browser.
+**Not working yet:** ingestion from the live inbox, WS event consumer, Telegram integration, AI composer, sending messages, VPS deployment integration. DOM markers and WebSocket lifecycle were observed locally; they are not yet a reliable message identity contract. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
 ## Quickstart: offline
 
@@ -34,7 +34,7 @@ avito-worker --db .avito-local/demo.sqlite3 tasks
 
 The example is synthetic; it does not contact Avito or Telegram. On rerun, no duplicate task is created.
 
-## Chrome connectivity (no account access yet)
+## Chrome connectivity
 
 Start a dedicated Chrome profile yourself; authenticate manually, not through the agent. Bind CDP to loopback only. With the optional Playwright package installed:
 
@@ -43,9 +43,14 @@ pip install -e '.[browser]'
 avito-worker probe-cdp --cdp http://127.0.0.1:9222
 ```
 
-`once --cdp` and `bootstrap --cdp` deliberately report `ReconRequired` until the local agent implements the verified adapter in `src/avito_worker/adapters.py`.
+On the current Work Chrome profile, load private settings with
+`set -a; source .env.local; set +a`; that file points at loopback port 9224 and
+is excluded from Git. The probe confirms only CDP reachability and Avito tab
+count. It does not read or modify conversations.
 
-**Never expose port 9222, VNC or the Chrome profile publicly.** Use SSH tunneling / authenticated private remote access for VPS. If Avito requests login or CAPTCHA, stop and let the user use the same visible browser.
+`once --cdp` and `bootstrap --cdp` require `--expected-account-name` to match the visible profile. Even after that check, the current live non-empty inbox reports `ReconRequired`: the adapter refuses to ingest a partial conversation list or messages without explicit stable identifiers, direction and timestamps.
+
+**Never expose the CDP port, VNC or the Chrome profile publicly.** Use SSH tunneling / authenticated private remote access for VPS. If Avito requests login or CAPTCHA, stop and let the user use the same visible browser.
 
 ## Commands
 
@@ -81,3 +86,22 @@ See `docs/architecture.md` for ownership boundaries and `docs/source-notes.md` f
 
 **Status:** architecture scaffold ready for local reconnaissance; production automation is not ready.
 
+## Offline Humanizer check
+
+Install the pinned framework with `uv pip install -e '.[humanizer]'`, then run
+`avito-worker humanizer-dry-run --fixture tests/fixtures/humanizer-dry-run.json`.
+This command uses the framework's local `MockProvider` and synthetic text only;
+it prints status and validation metadata, never sends a message, and does not
+select a live model provider. Telegram delivery remains disabled until the live
+reader and notification gates are accepted.
+
+`avito-worker telegram-dry-run` previews only the aggregate pending-task count;
+Telegram transport is deliberately disabled and no message body or chat ID is
+included.
+
+For the authorized Work Chrome, load the ignored local configuration with
+`set -a; source .env.local; set +a`, then run
+`env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY avito-worker probe-cdp`.
+The worker attaches to the running browser; it does not launch Chrome from the
+profile path. The current Avito DOM does not provide verified full inbox
+coverage, so live `once` and bootstrap refuse non-empty inboxes.

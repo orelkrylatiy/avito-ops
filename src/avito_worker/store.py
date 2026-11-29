@@ -1,15 +1,16 @@
 """Local durable inbox, draft queue and audit. No automatic outbound sends."""
+
 import os
 import sqlite3
 import stat
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .models import Chat
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 SCHEMA = """
@@ -64,7 +65,9 @@ class Store:
         if not stat.S_ISDIR(parent.st_mode) or (
             os.name == "posix" and parent.st_mode & 0o077
         ):
-            raise PermissionError("Database directory must be a private directory (mode 0700)")
+            raise PermissionError(
+                "Database directory must be a private directory (mode 0700)"
+            )
 
         if self.path.is_symlink():
             raise PermissionError("Database symlinks are not allowed")
@@ -84,6 +87,7 @@ class Store:
         # a crash. Never remove lockfiles manually to bypass a live lock.
         if os.name == "posix":
             import fcntl
+
             lock_path = self.path.with_name(self.path.name + ".lock")
             if lock_path.is_symlink():
                 raise PermissionError("Lockfile symlinks are not allowed")
@@ -98,7 +102,9 @@ class Store:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError as exc:
-                    raise RuntimeError("Another Avito Worker already owns this database") from exc
+                    raise RuntimeError(
+                        "Another Avito Worker already owns this database"
+                    ) from exc
                 self._lock_fd = fd
             finally:
                 if self._lock_fd != fd:
@@ -123,14 +129,21 @@ class Store:
 
     @property
     def bootstrapped(self) -> bool:
-        return self.db.execute("SELECT 1 FROM meta WHERE key='bootstrapped'").fetchone() is not None
+        return (
+            self.db.execute("SELECT 1 FROM meta WHERE key='bootstrapped'").fetchone()
+            is not None
+        )
 
     def ingest(self, chats: list[Chat], *, bootstrap: bool = False) -> dict[str, int]:
         """Seed historical state first; create tasks only for future incoming messages."""
         if not self.bootstrapped and not bootstrap:
-            raise RuntimeError("First run must be bootstrap: otherwise old messages might be treated as new leads")
+            raise RuntimeError(
+                "First run must be bootstrap: otherwise old messages might be treated as new leads"
+            )
         if bootstrap and self.bootstrapped:
-            raise RuntimeError("Already bootstrapped; rerunning could hide new messages")
+            raise RuntimeError(
+                "Already bootstrapped; rerunning could hide new messages"
+            )
         if len({c.chat_id for c in chats}) != len(chats):
             raise ValueError("Duplicate chat IDs from adapter")
         now = utc_now()
@@ -146,7 +159,14 @@ class Store:
                 for msg in chat.messages:
                     cursor = self.db.execute(
                         "INSERT OR IGNORE INTO messages(chat_id,message_id,direction,text,sent_at,observed_at) VALUES (?,?,?,?,?,?)",
-                        (chat.chat_id, msg.message_id, msg.direction, msg.text, msg.at, now),
+                        (
+                            chat.chat_id,
+                            msg.message_id,
+                            msg.direction,
+                            msg.text,
+                            msg.at,
+                            now,
+                        ),
                     )
                     if cursor.rowcount == 1:
                         new_messages += 1
@@ -161,16 +181,28 @@ class Store:
                         )
                         tasks += 1
             if bootstrap:
-                self.db.execute("INSERT INTO meta(key,value) VALUES ('bootstrapped',?)", (now,))
+                self.db.execute(
+                    "INSERT INTO meta(key,value) VALUES ('bootstrapped',?)", (now,)
+                )
             self.db.execute(
                 "INSERT INTO events(at,kind,detail) VALUES (?,?,?)",
-                (now, "bootstrap" if bootstrap else "poll", f"chats={len(chats)} new_messages={new_messages} tasks={tasks}"),
+                (
+                    now,
+                    "bootstrap" if bootstrap else "poll",
+                    f"chats={len(chats)} new_messages={new_messages} tasks={tasks}",
+                ),
             )
-        return {"chats": len(chats), "new_messages": new_messages, "review_tasks": tasks}
+        return {
+            "chats": len(chats),
+            "new_messages": new_messages,
+            "review_tasks": tasks,
+        }
 
     def tasks(self) -> list[dict[str, object]]:
         rows = self.db.execute(
             "SELECT id, chat_id, source_message_id, status FROM drafts ORDER BY id DESC LIMIT 50"
         ).fetchall()
-        return [dict(zip(("id", "chat_id", "source_message_id", "status"), row)) for row in rows]
-
+        return [
+            dict(zip(("id", "chat_id", "source_message_id", "status"), row))
+            for row in rows
+        ]
