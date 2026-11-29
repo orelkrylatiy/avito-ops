@@ -163,12 +163,14 @@ def generate_followup(listing, conversation, provider):
     return str(result)
 
 
-def run_followup_synthetic(path, *, model=None):
+def run_followup_synthetic(path, *, model=None, use_existing_proxy=False):
     """Exercise persona and provider using a caller-supplied synthetic fixture."""
     import tempfile
     from humanizer_framework import MockProvider, OpenCodeCLIProvider
     from .listing_config import load_listings
 
+    if use_existing_proxy and not model:
+        raise ValueError("Existing proxy option requires an explicit OpenCode model")
     os.environ["HUMANIZER_TELEMETRY"] = "0"
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or set(payload) != {"listing", "conversation", "mock_output"}:
@@ -185,6 +187,7 @@ def run_followup_synthetic(path, *, model=None):
         if not isinstance(item, dict) or set(item) != {"role", "content"}:
             raise ValueError("invalid synthetic message")
         conversation.append((item["role"], item["content"]))
-    provider = OpenCodeCLIProvider(model=model, timeout_seconds=90) if model else MockProvider(payload["mock_output"])
+    provider = OpenCodeCLIProvider(model=model, timeout_seconds=90,
+                                   strip_proxy_environment=not use_existing_proxy) if model else MockProvider(payload["mock_output"])
     text = generate_followup(listing, conversation, provider)
     return {"status": "ok", "provider": provider.name, "text": text, "sent": False}

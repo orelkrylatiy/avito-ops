@@ -48,6 +48,19 @@ class FollowupPersonaTests(unittest.TestCase):
         self.assertFalse(result['sent'])
         self.assertIn('slovenčine', result['text'])
 
+    def test_synthetic_provider_explicitly_preserves_network_configuration(self):
+        from unittest.mock import patch
+        from humanizer_framework import MockProvider
+        from avito_worker.humanizer import run_followup_synthetic
+        fixture = Path(__file__).parent / 'fixtures' / 'followup-synthetic.json'
+        provider = MockProvider('Dobrý deň, rada nadviažem na našu konverzáciu.')
+        with patch('humanizer_framework.OpenCodeCLIProvider', return_value=provider) as factory:
+            result = run_followup_synthetic(fixture, model='openai/test-model', use_existing_proxy=True)
+        self.assertEqual(result['status'], 'ok')
+        self.assertFalse(factory.call_args.kwargs['strip_proxy_environment'])
+        with self.assertRaises(ValueError):
+            run_followup_synthetic(fixture, use_existing_proxy=True)
+
     def test_config_and_persona_context(self):
         config = {"schema_version": 1, "listings": [{
             "id": "123", "name": "Словацкий", "language": "sk", "enabled": True,

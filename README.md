@@ -171,3 +171,7 @@ Synthetic provider check (never use real customer conversations in this command)
 `avito-worker followup-synthetic --fixture tests/fixtures/followup-synthetic.json`
 uses a mock. Add `--opencode-model openai/gpt-6-luna` to explicitly test a real
 provider. That sends the supplied synthetic fixture to the configured provider.
+If the model provider requires the machine's existing proxy configuration, add
+`--use-existing-proxy`; this affects the provider process, not the Avito CDP
+connection. A valid framework result is not proof that every claim is factually
+grounded. Generated drafts require review before any future sending mechanism.

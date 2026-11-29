@@ -285,3 +285,14 @@ were unknown because the connections predated attachment. This demonstrates
 frame observation, not a new-message event or DOM correlation; socket wake-ups
 remain disabled. The private opt-in diagnostic output is limited to ten 256 KiB
 files; expiry is enforced on the next diagnostic run, not continuously.
+
+## Synthetic real-provider check
+
+The pinned Humanizer Framework's OpenCode provider was tested with the host's
+existing proxy environment preserved. It generated a valid synthetic follow-up;
+the same command with its default proxy stripping had previously failed with
+provider authorization. A separate synthetic price question produced a valid
+framework result but asserted a per-lesson unit not present in the approved
+facts. Framework validation therefore does not establish factual grounding, and
+the result must stay subject to human review. No real chat text was supplied and
+no Avito message was sent.
