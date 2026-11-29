@@ -215,6 +215,16 @@ async def send_one_test_message(
         send_button = page.locator('[data-avito-worker-target="send"]')
         if await composer.count() != 1 or await send_button.count() != 1:
             raise ReconRequired("The verified composer or send button changed before use.")
+        guarded_send(
+            target_chat_id=chat_id,
+            allowlisted_chat_id=allowlisted_chat_id,
+            visible_chat_id=snapshot["chat_id"],
+            expected_account_name=expected_account_name,
+            account_verified=snapshot["account_verified"],
+            body=body,
+            reviewed_body=body,
+            confirmation=confirmation,
+        )
         body_normalized = " ".join(body.split())
         before_count = await page.locator('[data-marker="messageText"]').evaluate_all(
             r"(nodes, text) => { const n = s => (s || '').replace(/\s+/g, ' ').trim(); return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
@@ -240,16 +250,6 @@ async def send_one_test_message(
             except Exception:
                 pass
             raise ReconRequired("Avito's send button is not enabled for this message.")
-        guarded_send(
-            target_chat_id=chat_id,
-            allowlisted_chat_id=allowlisted_chat_id,
-            visible_chat_id=snapshot["chat_id"],
-            expected_account_name=expected_account_name,
-            account_verified=snapshot["account_verified"],
-            body=body,
-            reviewed_body=body,
-            confirmation=confirmation,
-        )
         attempt_id = store.begin_test_send(chat_id, body)
         try:
             # One click only. Never retry after a timeout or ambiguous result.
