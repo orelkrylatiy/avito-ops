@@ -81,10 +81,12 @@ count. It does not read or modify conversations.
 the inbox page. If Chrome is stopped, it starts Chrome with the configured
 profile and opens that same page. `once`, `bootstrap` and `watch` do this
 automatically before reading. Set `AVITO_EXPECTED_ACCOUNT_NAME` in the private
-environment so each live run checks the visible seller profile. The worker
-never enters credentials or clicks a
-conversation. If the account needs login, solve it manually in the visible
-browser. The current live reader still refuses incomplete conversation data.
+environment so each live run checks the visible seller profile. The read-only list and inbox commands never enter credentials or
+open a conversation row. The separate `send-test` command can open only the
+allowlisted `AVITO_TEST_CHAT_ID` and sends only after interactive owner
+confirmation. If the account needs login or CAPTCHA, stop and complete it
+manually in the visible browser. The production live reader still refuses
+incomplete conversation data.
 
 `once --cdp` and `bootstrap --cdp` require `--expected-account-name` (or `AVITO_EXPECTED_ACCOUNT_NAME`) to match the visible profile. Even after that check, the current live non-empty inbox reports `ReconRequired`: the adapter refuses to ingest a partial conversation list or messages without explicit stable identifiers, direction and timestamps.
 
