@@ -50,7 +50,7 @@ Retain **Listing Harness** as a separate assisted workflow for preparing, creati
 
 `src/avito_worker/adapters.py`: browser read boundary; use fixture now, implement live adapter after reconnaissance. `models.py`: normalizes identities and direction. `core.py`: deterministic orchestration. `store.py`: durable idempotency and review queue. `guards.py`: central fail-closed boundaries. `cli.py`: one-shot/periodic local execution.
 
-Future submodules should remain separated: `capture/`, `reply/`, `notifications/`, `outbox/` rather than rebuilding a monolith. Do not add a web UI just for the sake of one.
+Keep business policy in the project-owned `sales_engine.py`: it owns conversation sales state, stage/action selection, offer rules, follow-up eligibility and the SalesPlan. Keep `humanizer.py` as a thin adapter that only maps a SalesPlan and verified conversation to Humanizer types and invokes generation. Humanizer must not become the source of sales decisions. Future submodules should remain separated: `capture/`, `reply/`, `notifications/`, `outbox/` rather than rebuilding a monolith. Do not add a web UI just for the sake of one.
 
 ## Required local reconnaissance
 

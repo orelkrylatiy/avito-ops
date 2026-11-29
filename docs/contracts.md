@@ -63,3 +63,69 @@ Transport-neutral lead event: `source=avito`, stable `chat_id`, optional `listin
 
 Separate `harness/example.manifest.json` and `skills/avito-card-creation/SKILL.md`. No shared queue with messenger; publication has its own durable ledger, evidence check and approval. No mass duplicates or automatic paid steps.
 
+
+
+## Sales Engine and Humanizer contract (offline-only)
+
+The listing configuration is the source of approved static data:
+- `facts`: verified tutor/listing facts;
+- `offer`: typed price policy, trial terms, platform and contact policy;
+- `business_rules`: listing-specific constraints;
+- `voice` and `voice_examples`: speaking style only;
+- `playbook_id`: exact ID of a repository Markdown Sales Playbook.
+
+The listing's `language` field is the language of outgoing chat text, not the
+language being taught (for example, Russian for a Russian-language Avito
+conversation about Slovak lessons).
+
+`sales_engine.py` is the project-owned business layer. It receives a typed
+`SalesRuntimeContext` maintained by trusted application logic and returns a
+`SalesPlan`: allow/block result, action, stage, message type, objective, dynamic
+context and business rules. It owns price precedence, one-time counteroffer
+eligibility, trial terms, verified availability, confirmed time, timezone,
+contact policy, refusal/opt-out, manual-review and follow-up checks. It does not
+generate text or access the browser.
+
+The Sales Engine also classifies a small set of high-confidence signals in the
+latest inbound message (direct price/trial/scheduling question, price objection,
+refusal or explicit opt-out) and selects the corresponding action. Unrecognized
+text falls back to the trusted stored stage. This is intentionally a narrow
+deterministic router, not an NLP classifier; the conversation is still passed to
+Humanizer for natural-language formulation.
+
+The Humanizer adapter only converts a SalesPlan and verified ordered messages
+to `CommunicationRequest`, maps the configured voice profile, and invokes
+generation. It must not contain sales decisions or independently change offer
+terms. The framework's internal planner can tune response format/length, but
+the commercial action and constraints come from SalesPlan. The Worker remains
+responsible for verified reading, durable state, review, approval and delivery.
+
+Price precedence is: already quoted price -> explicit runtime override -> listing
+offer -> positive integer `facts.price_rub`. If no approved price exists, the
+Sales Engine marks price as unavailable. An unknown price unit remains unknown.
+Availability is offered only when status is `available` and exact checked slots
+are supplied; `unknown` and `none` never produce a slot. The listing timezone
+is not treated as a verified client timezone. A confirmed slot and accepted
+quote are preserved. Opt-out, refusal, manual review, closed/booked state and an
+already used follow-up block the corresponding follow-up task.
+
+Store persists the typed SalesRuntimeContext in a dedicated SQLite row keyed by
+chat ID and listing ID. Saving requires an ingested verified chat and a matching
+listing route; changing the listing or making the route unresolved invalidates
+the stored state. Missing state is returned as absent, never guessed. This is
+durable storage only: the current live reader does not automatically extract
+goal, price acceptance, refusal, contact or scheduling facts from buyer messages.
+
+The full listing Playbook is included in the SalesPlan's trusted business rules,
+not embedded into the bounded JSON context. The adapter forwards those rules
+without making business decisions.
+
+**History limit:** the pinned Humanizer Framework currently forwards at most the
+last 8 messages / 5,000 characters to the provider and clips JSON context to
+3,500 characters. Passing a longer list to `CommunicationRequest` does not mean
+the provider sees the entire history. Project-owned state must preserve critical
+facts before live generation is enabled.
+
+This contract is currently offline-only. `chat-synthetic` uses synthetic
+fixtures and MockProvider. It does not read live chats, invoke an external model,
+send messages or unlock G4.

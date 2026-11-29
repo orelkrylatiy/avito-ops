@@ -18,6 +18,9 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
   signal requires both `data-read=false` and Avito's `message_unread` preview class;
   an unread channel is reported as a candidate, never assigned a fabricated message ID.
 - Existing listing Harness and its offline tests.
+- Synthetic-only Sales Engine -> Humanizer pipeline: Avito Ops owns the sales decision,
+  offer rules, per-chat state and Sales Playbook. Humanizer receives the prepared plan,
+  approved context, voice profile and conversation, then generates text through a provider.
 
 **Not working yet:** live per-message ingestion/deduplication, verified full conversation history, WebSocket wake-up consumer, Telegram integration, live AI reply generation and automatic replies. A separate manual one-shot test sender is available only for an explicitly allowlisted test conversation; it is not connected to lead processing or Humanizer. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
@@ -103,6 +106,7 @@ incomplete conversation data.
 | `list-watch --adaptive` | Foreground list observer with an adaptive interval and passive socket metadata logging; no replies |
 | `route-scan --limit 25` | Open unmapped or stale dialogs, read only the displayed ad title, and persist a unique title/alias route; opening may mark a chat read |
 | `listing-routes` | Show disabled, ambiguous and unresolved title routes for manual review; prints channel IDs and ad titles only |
+| `chat-synthetic --fixture FILE` | Build and validate a synthetic reply request with MockProvider only; never sends |
 | `inspect-send-ui --chat-id ID` | Inspect composer/button candidates in the configured test conversation; may mark it read, never sends |
 | `send-test --chat-id ID` | Send one manually typed message only to `AVITO_TEST_CHAT_ID`, after full-ID confirmation |
 
@@ -118,6 +122,30 @@ the same browser profile or database. The adaptive mode schedules scan starts
 activity signal. This is polling cadence only, not a follow-up timer: signals
 may be platform events, the live last-outbound time is unverified, and the burst
 window is reset on process restart. Slow scans can take longer than one minute.
+
+## Sales Engine + Humanizer boundary (offline-only)
+
+Sales policy lives in Avito Ops, not in Humanizer:
+
+- `listing_config.py` loads approved listing facts, offer terms, voice preferences and the repository Markdown Playbook selected by exact `playbook_id`.
+- `sales_engine.py` owns the typed per-conversation state, chooses the next sales action, checks opt-out/manual-review/follow-up eligibility, and builds the dynamic prompt packet.
+- `store.py` persists the typed SalesRuntimeContext per verified chat/listing in SQLite. State is invalidated when the listing route changes.
+- `humanizer.py` is a thin adapter. It maps the already prepared SalesPlan to Humanizer's `CommunicationRequest`, maps the voice profile and conversation messages, and invokes text generation. It does not choose price, discount, sales stage, trial terms or follow-up eligibility.
+- The Worker remains responsible for verified reading, persistence, approval and any future sending. This PR does not connect generation to live chats or the sender.
+
+The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
+
+Runtime state is persisted only when explicitly supplied for a verified chat and its current listing. It is not automatically extracted from live Avito messages, because the live reader still fails closed at G2. Do not infer price acceptance, contact receipt, available time or refusal from unverified DOM/list previews.
+
+**Conversation-history limit:** the pinned Humanizer Framework currently forwards at most the last 8 messages / 5,000 characters to the provider and clips JSON context to 3,500 characters. Passing a longer list to `CommunicationRequest` does not mean the provider sees the entire history. Critical facts must therefore be represented in trusted project-owned conversation state before live use; do not claim full-history generation.
+
+Run the offline request/generation check with synthetic data:
+
+```bash
+avito-worker chat-synthetic --fixture tests/fixtures/chat-reply-synthetic.json
+```
+
+This command uses only `MockProvider`, returns a synthetic draft and reports `sent=false`. It does not open Chrome, read the database or real conversations, contact an external model, or send anything. It validates Sales Engine decision + adapter mapping + prompt preparation only. **Live Humanizer generation remains blocked** until the G2 reader contract is accepted.
 
 ## Manual one-shot test send (test conversation only)
 
@@ -169,8 +197,9 @@ author, ordering, history coverage and listing routing are verified.
 
 Each listing config may define exact `aliases` and a repository `playbook_id`.
 The router normalizes Unicode, case, whitespace and punctuation, then accepts a
-title only when exactly one listing name/alias matches. It selects that listing's
-language, Humanizer profile, approved facts, business rules and playbook. Unknown,
+title only when exactly one listing name/alias matches. It selects the listing
+configuration that the Sales Engine uses for approved facts, offer, voice and
+Playbook. The Humanizer adapter receives only the resulting SalesPlan. Unknown,
 ambiguous, conflicting or disabled listings are stored for manual review and do
 not reach Humanizer.
 
@@ -234,12 +263,12 @@ before scheduling; list coverage and unread semantics are still unverified.
 
 ## Follow-up foundations (not yet connected to live processing)
 
-The local listing configuration loader accepts approved `facts`, `business_rules`,
-`voice_examples`, `domain`, and `automation.follow_up.enabled`/`delay_minutes`.
-`build_followup_request` passes these to Humanizer as a `FOLLOW_UP` request using
-the routed listing's profile and language. It requires a client message followed
-by an outbound message; it does not establish whether history is complete or
-whether the client opted out. The caller must verify those conditions.
+The local listing configuration loader accepts approved `facts`, structured
+`offer`, `voice`, `business_rules`, `voice_examples`, `domain`, and
+`automation.follow_up.enabled`/`delay_minutes`. `SalesEngine.plan_followup`
+owns follow-up eligibility and returns a SalesPlan; the Humanizer adapter only
+maps that plan to a `FOLLOW_UP` request. The live caller must still establish
+complete history and verified opt-out/refusal state before invoking it.
 
 The store can persist a pending plan for a verified outbound ID and cancel it
 when a fresh incoming message is ingested. `prepare_due_draft` can generate and

@@ -1,6 +1,7 @@
 """Local durable inbox, draft queue and audit. No automatic outbound sends."""
 
 import hashlib
+import json
 import os
 import sqlite3
 import stat
@@ -24,6 +25,12 @@ CREATE TABLE IF NOT EXISTS chats (
     title TEXT NOT NULL,
     listing_id TEXT NOT NULL,
     observed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS conversation_sales_state (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(chat_id),
+    listing_id TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
     chat_id TEXT NOT NULL REFERENCES chats(chat_id),
@@ -202,6 +209,68 @@ class Store:
         except BaseException:
             self.close()
             raise
+
+    def save_sales_state(self, *, chat_id: str, listing_id: str, state) -> None:
+        """Persist validated project-owned sales state for the chat's current listing."""
+        from dataclasses import asdict
+        from .sales_engine import SalesRuntimeContext
+
+        if not isinstance(chat_id, str) or not chat_id.strip():
+            raise ValueError("chat ID required")
+        if not isinstance(listing_id, str) or not listing_id.strip():
+            raise ValueError("listing ID required")
+        if isinstance(state, dict):
+            state = SalesRuntimeContext.from_mapping(state)
+        if not isinstance(state, SalesRuntimeContext):
+            raise ValueError("validated SalesRuntimeContext required")
+        row = self.db.execute(
+            "SELECT listing_id FROM chats WHERE chat_id=?", (chat_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("cannot save sales state before a verified chat is ingested")
+        if row[0] != listing_id:
+            raise ValueError("sales state listing does not match the chat's current listing")
+        route = self.db.execute(
+            "SELECT listing_id,status FROM channel_listing_routes WHERE chat_id=?",
+            (chat_id,),
+        ).fetchone()
+        if route is not None and (route[0] != listing_id or route[1] != "matched"):
+            raise ValueError("sales state blocked by unresolved or conflicting listing route")
+        payload = json.dumps(asdict(state), ensure_ascii=False, sort_keys=True)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO conversation_sales_state(chat_id,listing_id,state_json,updated_at_utc) "
+                "VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
+                "listing_id=excluded.listing_id,state_json=excluded.state_json,"
+                "updated_at_utc=excluded.updated_at_utc",
+                (chat_id, listing_id, payload, utc_now()),
+            )
+
+    def load_sales_state(self, *, chat_id: str, listing_id: str):
+        """Load state only for the same verified listing; absent state means defaults."""
+        from .sales_engine import SalesRuntimeContext
+
+        row = self.db.execute(
+            "SELECT listing_id,state_json FROM conversation_sales_state WHERE chat_id=?",
+            (chat_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[0] != listing_id:
+            raise ValueError("stored sales state belongs to a different listing")
+        try:
+            payload = json.loads(row[1])
+            return SalesRuntimeContext.from_mapping(payload)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("stored sales state is invalid; manual review required") from exc
+
+    def clear_sales_state(self, chat_id: str) -> bool:
+        """Drop state when a chat's listing route is changed or no longer trusted."""
+        with self.db:
+            cursor = self.db.execute(
+                "DELETE FROM conversation_sales_state WHERE chat_id=?", (chat_id,)
+            )
+            return cursor.rowcount == 1
 
     def plan_followup(self, *, chat_id: str, listing, outbound_message_id: str,
                       history_complete: bool, latest_message_id: str,
@@ -406,6 +475,13 @@ class Store:
         new_messages = tasks = 0
         with self.db:
             for chat in chats:
+                previous = self.db.execute(
+                    "SELECT listing_id FROM chats WHERE chat_id=?", (chat.chat_id,)
+                ).fetchone()
+                if previous is not None and previous[0] != chat.listing_id:
+                    self.db.execute(
+                        "DELETE FROM conversation_sales_state WHERE chat_id=?", (chat.chat_id,)
+                    )
                 self.db.execute(
                     "INSERT INTO chats(chat_id,title,listing_id,observed_at) VALUES (?,?,?,?) "
                     "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, listing_id=excluded.listing_id, observed_at=excluded.observed_at",
@@ -604,6 +680,18 @@ class Store:
         if status in {"matched", "disabled"} and not listing_id:
             raise ValueError("matched listing route requires an internal profile ID")
         with self.db:
+            previous = self.db.execute(
+                "SELECT listing_id,status FROM channel_listing_routes WHERE chat_id=?",
+                (chat_id,),
+            ).fetchone()
+            if previous is not None and (previous[0] != listing_id or previous[1] != status):
+                self.db.execute(
+                    "DELETE FROM conversation_sales_state WHERE chat_id=?", (chat_id,)
+                )
+            if status != "matched":
+                self.db.execute(
+                    "DELETE FROM conversation_sales_state WHERE chat_id=?", (chat_id,)
+                )
             self.db.execute(
                 "INSERT INTO channel_listing_routes(chat_id,listing_id,display_title,normalized_title,status,observed_at_utc) "
                 "VALUES(?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET listing_id=excluded.listing_id, "

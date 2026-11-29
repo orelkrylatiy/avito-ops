@@ -78,6 +78,10 @@ def parser() -> argparse.ArgumentParser:
     humanizer.add_argument(
         "--fixture", required=True, help="Synthetic conversation fixture"
     )
+    chat_synthetic = commands.add_parser(
+        "chat-synthetic", help="Build and validate a synthetic reply with MockProvider only"
+    )
+    chat_synthetic.add_argument("--fixture", required=True, help="Synthetic listing, runtime and conversation fixture")
     followup = commands.add_parser("followup-synthetic")
     followup.add_argument("--fixture", required=True, help="Synthetic data only; may be sent to a model provider")
     followup.add_argument("--opencode-model", help="Explicit OpenCode provider/model; omit for mock")
@@ -114,6 +118,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 async def execute(args: argparse.Namespace) -> None:
+    if args.action == "chat-synthetic":
+        from .humanizer import run_chat_synthetic
+
+        print(json.dumps(run_chat_synthetic(args.fixture), ensure_ascii=False))
+        return
     if args.action == "followup-synthetic":
         from .humanizer import run_followup_synthetic
 

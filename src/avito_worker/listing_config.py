@@ -11,6 +11,23 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 @dataclass(frozen=True)
+class Offer:
+    """Explicit, approved commercial facts for one listing."""
+
+    price_rub: int | None = None
+    price_unit: str | None = None
+    price_policy: str = "on_request"
+    counteroffer_price_rub: int | None = None
+    trial_available: bool | None = None
+    trial_free: bool | None = None
+    trial_duration_minutes: int | None = None
+    platform: str | None = None
+    contact_policy: str = "none"
+    contact_channel: str | None = None
+    contact_handle: str | None = None
+
+
+@dataclass(frozen=True)
 class Listing:
     id: str
     name: str
@@ -31,6 +48,114 @@ class Listing:
     quiet_hours_start: time = time(22)
     quiet_hours_end: time = time(9)
     quiet_hours_timezone: str = "Europe/Moscow"
+    offer: Offer = field(default_factory=Offer)
+    voice_description: str = ""
+    voice_prefer: tuple[str, ...] = ()
+    voice_avoid: tuple[str, ...] = ()
+
+
+def _optional_text(value, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"invalid {field_name}")
+    return value.strip()
+
+
+def _optional_positive_int(value, field_name: str) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"invalid {field_name}")
+    return value
+
+
+def _parse_offer(raw, facts: dict) -> Offer:
+    if not isinstance(raw, dict):
+        raise ValueError("invalid offer")
+    allowed = {
+        "price_rub", "price_unit", "price_policy", "counteroffer_price_rub",
+        "trial", "platform", "contact",
+    }
+    if set(raw) - allowed:
+        raise ValueError("unknown offer fields")
+    price = _optional_positive_int(raw.get("price_rub"), "offer price")
+    unit = _optional_text(raw.get("price_unit"), "offer price unit")
+    policy = raw.get("price_policy", "on_request")
+    if not isinstance(policy, str) or policy not in {"on_request", "after_qualification", "always"}:
+        raise ValueError("invalid offer price policy")
+    counteroffer = _optional_positive_int(
+        raw.get("counteroffer_price_rub"), "counteroffer price"
+    )
+    known_price = price
+    if known_price is None and type(facts.get("price_rub")) is int:
+        known_price = facts["price_rub"]
+    if counteroffer is not None and (
+        known_price is None or counteroffer >= known_price
+    ):
+        raise ValueError("counteroffer must be lower than a configured price")
+
+    trial = raw.get("trial", {})
+    if not isinstance(trial, dict) or set(trial) - {"available", "free", "duration_minutes"}:
+        raise ValueError("invalid trial offer")
+    trial_available = trial.get("available")
+    trial_free = trial.get("free")
+    if trial_available is not None and type(trial_available) is not bool:
+        raise ValueError("invalid trial availability")
+    if trial_free is not None and type(trial_free) is not bool:
+        raise ValueError("invalid trial price")
+    if trial_free is True and trial_available is not True:
+        raise ValueError("a free trial must be explicitly available")
+    trial_duration = _optional_positive_int(
+        trial.get("duration_minutes"), "trial duration"
+    )
+
+    platform = _optional_text(raw.get("platform"), "offer platform")
+    contact = raw.get("contact", {})
+    if not isinstance(contact, dict) or set(contact) - {"policy", "channel", "handle"}:
+        raise ValueError("invalid contact policy")
+    contact_policy = contact.get("policy", "none")
+    if not isinstance(contact_policy, str) or contact_policy not in {"none", "ask_client", "share_configured"}:
+        raise ValueError("invalid contact policy")
+    contact_channel = _optional_text(contact.get("channel"), "contact channel")
+    contact_handle = _optional_text(contact.get("handle"), "contact handle")
+    if contact_policy == "ask_client" and not contact_channel:
+        raise ValueError("ask_client contact policy requires a channel")
+    if contact_policy == "share_configured" and not (contact_channel and contact_handle):
+        raise ValueError("share_configured contact policy requires channel and handle")
+    if contact_policy != "share_configured" and contact_handle:
+        raise ValueError("contact handle requires share_configured policy")
+
+    return Offer(
+        price_rub=price,
+        price_unit=unit,
+        price_policy=policy,
+        counteroffer_price_rub=counteroffer,
+        trial_available=trial_available,
+        trial_free=trial_free,
+        trial_duration_minutes=trial_duration,
+        platform=platform,
+        contact_policy=contact_policy,
+        contact_channel=contact_channel,
+        contact_handle=contact_handle,
+    )
+
+
+def _parse_voice(raw) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    if not isinstance(raw, dict) or set(raw) - {"description", "prefer", "avoid"}:
+        raise ValueError("invalid voice profile")
+    description = raw.get("description", "")
+    if not isinstance(description, str):
+        raise ValueError("invalid voice description")
+    prefer = raw.get("prefer", [])
+    avoid = raw.get("avoid", [])
+    if any(
+        not isinstance(items, list)
+        or any(not isinstance(item, str) or not item.strip() for item in items)
+        for items in (prefer, avoid)
+    ):
+        raise ValueError("invalid voice preferences")
+    return description.strip(), tuple(x.strip() for x in prefer), tuple(x.strip() for x in avoid)
 
 
 def load_listings(path: str | Path) -> dict[str, Listing]:
@@ -52,6 +177,8 @@ def load_listings(path: str | Path) -> dict[str, Listing]:
         rules = item.get("business_rules", [])
         examples = item.get("voice_examples", [])
         aliases = item.get("aliases", [])
+        offer = _parse_offer(item.get("offer", {}), facts) if isinstance(facts, dict) else None
+        voice_description, voice_prefer, voice_avoid = _parse_voice(item.get("voice", {}))
         playbook_id = item.get("playbook_id", "")
         domain = item.get("domain", "tutoring")
         automation = item.get("automation", {})
@@ -91,6 +218,8 @@ def load_listings(path: str | Path) -> dict[str, Listing]:
                           aliases=tuple(aliases),
                           playbook_id=playbook_id, playbook=playbook,
                           facts=facts, business_rules=tuple(rules), voice_examples=tuple(examples),
+                          offer=offer, voice_description=voice_description,
+                          voice_prefer=voice_prefer, voice_avoid=voice_avoid,
                           follow_up_enabled=follow.get("enabled", False), follow_up_delay_minutes=follow.get("delay_minutes", 10),
                           quiet_hours_enabled=quiet.get("enabled", True), quiet_hours_start=quiet_start,
                           quiet_hours_end=quiet_end, quiet_hours_timezone=quiet_timezone)

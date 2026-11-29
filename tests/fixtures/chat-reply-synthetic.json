@@ -1,0 +1,57 @@
+{
+  "listing": {
+    "id": "synthetic-slovak",
+    "name": "Словацкий язык (синтетический пример)",
+    "language": "ru",
+    "humanizer_profile": "synthetic-slovak-tutor",
+    "enabled": true,
+    "timezone": "Europe/Moscow",
+    "domain": "tutoring",
+    "playbook_id": "slovak-conversations",
+    "facts": {
+      "teacher": "Илья (синтетический пример)",
+      "country": "Словакия",
+      "years_in_slovakia": 10
+    },
+    "offer": {
+      "price_rub": 2200,
+      "price_unit": null,
+      "price_policy": "on_request",
+      "counteroffer_price_rub": null,
+      "trial": {
+        "available": true,
+        "free": true,
+        "duration_minutes": null
+      },
+      "platform": null,
+      "contact": {
+        "policy": "ask_client",
+        "channel": "Telegram",
+        "handle": null
+      }
+    },
+    "business_rules": [],
+    "voice": {
+      "description": "Короткая естественная переписка на русском языке",
+      "prefer": ["Отвечай прямо", "Один вопрос максимум"],
+      "avoid": ["Канцелярит", "Рекламные обещания"]
+    },
+    "voice_examples": [],
+    "automation": {
+      "follow_up": {
+        "enabled": false,
+        "delay_minutes": 10,
+        "max_attempts": 1
+      }
+    }
+  },
+  "runtime_context": {
+    "price_state": "not_quoted",
+    "availability_status": "unknown",
+    "stage": "discovery"
+  },
+  "conversation": [
+    {"role": "user", "content": "Сколько стоит и есть ли бесплатное пробное занятие?"}
+  ],
+  "mock_output": "Стоимость 2200 ₽. Первое пробное занятие бесплатное."
+}
