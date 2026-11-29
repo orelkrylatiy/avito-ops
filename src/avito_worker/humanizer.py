@@ -117,7 +117,8 @@ def build_followup_request(listing, conversation):
         language=listing.language, profile=listing.humanizer_profile,
         conversation=[Message(role=role, content=text) for role, text in conversation],
         context={"listing_name": listing.name, "approved_facts": listing.facts,
-                 "client_timezone": listing.timezone},
+                 "client_timezone": listing.timezone, "playbook_id": listing.playbook_id,
+                 "approved_playbook": listing.playbook},
         business_rules=list(listing.business_rules) + [
             "Use only approved facts; do not invent prices, availability or teacher details.",
             "Do not confirm appointments or offer discounts. Refer to times in the client timezone.",
@@ -141,7 +142,8 @@ def build_chat_reply_request(listing, conversation):
         language=listing.language, profile=listing.humanizer_profile,
         conversation=[Message(role=role, content=text) for role, text in conversation],
         context={"listing_name": listing.name, "approved_facts": listing.facts,
-                 "client_timezone": listing.timezone},
+                 "client_timezone": listing.timezone, "playbook_id": listing.playbook_id,
+                 "approved_playbook": listing.playbook},
         business_rules=list(listing.business_rules) + [
             "Use only approved facts; do not invent prices, availability or teacher details.",
             "Do not confirm appointments or offer discounts. Refer to times in the client timezone.",

@@ -142,10 +142,11 @@ class WorkerTest(unittest.TestCase):
             "explicit_empty": False,
             "rows": [{"channel_id": "stable-id", "identity_matches": True, "read_state": False,
                       "preview_present": True, "preview_at": "2026-11-29T10:00:00Z",
-                      "last_sender": "unknown"}],
+                      "last_sender": "unknown", "item_title": "Словацкий язык"}],
         }
         row = normalize_conversation_rows(snapshot)[0]
         self.assertEqual(row.channel_id, "stable-id")
+        self.assertEqual(row.item_title, "Словацкий язык")
         self.assertIs(row.read_state, False)
         self.assertEqual(row.last_sender, "unknown")
         self.assertFalse(row.incoming_unread, "data-read alone must not assert incoming")
@@ -175,6 +176,10 @@ class WorkerTest(unittest.TestCase):
             ]})
         with self.assertRaisesRegex(ReconRequired, "not explicitly shown"):
             normalize_conversation_rows(snapshot | {"rows": []})
+        with self.assertRaisesRegex(ReconRequired, "invalid listing title"):
+            normalize_conversation_rows(snapshot | {"rows": [
+                snapshot["rows"][0] | {"item_title": "x" * 501}
+            ]})
 
     def test_unread_channel_signals_dedupe_and_timestamp_change_after_restart(self):
         t1 = "2026-11-29T10:00:00Z"

@@ -8,6 +8,8 @@
       "language": "sk",
       "humanizer_profile": "slovak-tutor",
       "domain": "tutoring",
+      "aliases": ["Словацкий язык с нуля", "Словацкий для поступления"],
+      "playbook_id": "slovak-conversations",
       "timezone": "Europe/Moscow",
       "facts": {},
       "business_rules": [],

@@ -54,6 +54,22 @@ def parser() -> argparse.ArgumentParser:
             default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
             help="Exact visible seller/profile name used as an account guard",
         )
+        if name == "list-watch":
+            cmd.add_argument(
+                "--route-dialogs", action="store_true",
+                help="Also open unmapped/stale dialogs to read their ad title; opening may mark them read",
+            )
+            cmd.add_argument("--route-limit", type=int, default=25, help="Maximum dialogs to open per poll")
+            cmd.add_argument("--listing-config", default=os.environ.get("AVITO_LISTING_CONFIG_PATH", ".avito-local/listings.json"))
+    route_scan = commands.add_parser(
+        "route-scan", help="Resolve dialog-to-listing routes by opening dialogs; may mark them read"
+    )
+    route_scan.add_argument("--cdp", help="Loopback CDP endpoint for the configured Work Chrome")
+    route_scan.add_argument("--expected-account-name", default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"))
+    route_scan.add_argument("--listing-config", default=os.environ.get("AVITO_LISTING_CONFIG_PATH", ".avito-local/listings.json"))
+    route_scan.add_argument("--limit", type=int, default=25, help="Maximum dialogs to open this run (1..100)")
+    route_scan.add_argument("--max-age-days", type=int, default=30, help="Recheck unchanged routes after this many days")
+    route_scan.add_argument("--recheck-all", action="store_true", help="Reopen every visible channel and refresh its title")
     probe = commands.add_parser("probe-cdp")
     probe.add_argument(
         "--cdp", default=os.environ.get("AVITO_CDP_URL", "http://127.0.0.1:9222")
@@ -86,6 +102,8 @@ def parser() -> argparse.ArgumentParser:
             help="Exact visible seller/profile name used as an account guard",
         )
     commands.add_parser("tasks")
+    routes = commands.add_parser("listing-routes", help="Show cached listing routes and the manual-review queue")
+    routes.add_argument("--all", action="store_true", help="Include uniquely matched enabled routes")
     commands.add_parser("followups", help="Show follow-up plan metadata without message text")
     due = commands.add_parser("followups-due", help="Show due candidates; fresh chat verification still required")
     due.add_argument("--config", default=os.environ.get("AVITO_LISTING_CONFIG_PATH", ".avito-local/listings.json"))
@@ -137,6 +155,39 @@ async def execute(args: argparse.Namespace) -> None:
         return
     store = Store(Path(args.db))
     try:
+        if args.action == "listing-routes":
+            print(json.dumps(store.channel_listing_routes(unresolved_only=not args.all), ensure_ascii=False))
+            return
+        if args.action == "route-scan":
+            from .dialog_routing import DialogListingTitleReader, scan_dialog_listing_routes
+            from .listing_config import load_listings
+
+            cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
+            if not cdp_url:
+                raise ValueError("Set AVITO_CDP_URL or pass --cdp")
+            if not args.expected_account_name:
+                raise ValueError("Set AVITO_EXPECTED_ACCOUNT_NAME before live dialog routing")
+            verify_configured_chrome_profile(
+                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY"),
+                cdp_url,
+            )
+            listings = load_listings(args.listing_config)
+            rows = await ConversationListReader(
+                cdp_url, expected_account_name=args.expected_account_name
+            ).read_rows()
+            title_reader = DialogListingTitleReader(
+                cdp_url, args.expected_account_name,
+                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+            )
+            result = await scan_dialog_listing_routes(
+                store=store, rows=rows, listings=listings, title_reader=title_reader,
+                limit=args.limit, max_age_days=args.max_age_days,
+                recheck_all=args.recheck_all,
+            )
+            print(json.dumps(result, ensure_ascii=False))
+            return
         if args.action == "followups-due":
             from datetime import UTC, datetime
             from .listing_config import load_listings
@@ -212,7 +263,23 @@ async def execute(args: argparse.Namespace) -> None:
                 raise ValueError("Set AVITO_CDP_URL or pass --cdp")
             if args.action == "list-watch" and args.interval < 60:
                 raise ValueError("Watch interval must be >=60 seconds")
+            if args.action == "list-watch" and args.route_dialogs and not args.expected_account_name:
+                raise ValueError("Set AVITO_EXPECTED_ACCOUNT_NAME before opening dialog rows")
+            if args.action == "list-watch" and not 1 <= args.route_limit <= 100:
+                raise ValueError("Routing limit must be between 1 and 100")
             reader = ConversationListReader(cdp_url, expected_account_name=args.expected_account_name)
+            route_title_reader = None
+            listings = None
+            if args.action == "list-watch" and args.route_dialogs:
+                from .dialog_routing import DialogListingTitleReader
+                from .listing_config import load_listings
+
+                listings = load_listings(args.listing_config)
+                route_title_reader = DialogListingTitleReader(
+                    cdp_url, args.expected_account_name or "",
+                    os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                    os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                )
             cadence = None
             if args.action == "list-watch" and args.adaptive:
                 from .cadence import AdaptiveListCadence
@@ -235,6 +302,13 @@ async def execute(args: argparse.Namespace) -> None:
                     rows = await reader.read_rows()
                     result = store.observe_channels(rows, bootstrap=args.action == "list-bootstrap")
                     result["unread_candidates"] = sum(row.incoming_unread for row in rows)
+                    if route_title_reader is not None:
+                        from .dialog_routing import scan_dialog_listing_routes
+
+                        result["listing_routes"] = await scan_dialog_listing_routes(
+                            store=store, rows=rows, listings=listings,
+                            title_reader=route_title_reader, limit=args.route_limit,
+                        )
                     LOGGER.info(
                         "channel_list_scan visible_rows=%d newly_observed_channels=%d "
                         "unread_activity_signals=%d unread_candidates=%d scope=visible_rows_only",

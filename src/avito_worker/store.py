@@ -60,7 +60,16 @@ CREATE TABLE IF NOT EXISTS observed_channels (
     preview_at TEXT NOT NULL,
     read_state INTEGER,
     last_sender TEXT NOT NULL CHECK(last_sender IN ('seller','unknown')),
-    incoming_unread INTEGER NOT NULL DEFAULT 0
+    incoming_unread INTEGER NOT NULL DEFAULT 0,
+    item_title TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS channel_listing_routes (
+    chat_id TEXT PRIMARY KEY,
+    listing_id TEXT,
+    display_title TEXT NOT NULL,
+    normalized_title TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('matched','disabled','manual_review','ambiguous')),
+    observed_at_utc TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS followup_plans (
     chat_id TEXT NOT NULL,
@@ -180,6 +189,10 @@ class Store:
             if "incoming_unread" not in channel_columns:
                 self.db.execute(
                     "ALTER TABLE observed_channels ADD COLUMN incoming_unread INTEGER NOT NULL DEFAULT 0"
+                )
+            if "item_title" not in channel_columns:
+                self.db.execute(
+                    "ALTER TABLE observed_channels ADD COLUMN item_title TEXT NOT NULL DEFAULT ''"
                 )
             # A claimed attempt from a previous owner might have clicked send.
             # Under the Store lock it is safe to conservatively mark it unknown.
@@ -492,13 +505,13 @@ class Store:
                 cursor = self.db.execute(
                     "INSERT OR IGNORE INTO observed_channels "
                     "(channel_id,first_seen_at,last_seen_at,peer_title_present,item_title_present,"
-                    "preview_present,preview_at,read_state,last_sender,incoming_unread) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    "preview_present,preview_at,read_state,last_sender,incoming_unread,item_title) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         row.channel_id, now, now, int(row.peer_title_present),
                         int(row.item_title_present), int(row.preview_present), row.preview_at,
                         None if row.read_state is None else int(row.read_state), row.last_sender,
-                        int(row.incoming_unread),
+                        int(row.incoming_unread), row.item_title,
                     ),
                 )
                 if cursor.rowcount:
@@ -516,13 +529,14 @@ class Store:
                         unread_signals += 1
                     self.db.execute(
                         "UPDATE observed_channels SET last_seen_at=?, peer_title_present=?, "
-                        "item_title_present=?, preview_present=?, preview_at=?, read_state=?, last_sender=?, incoming_unread=? "
+                        "item_title_present=?, preview_present=?, preview_at=?, read_state=?, last_sender=?, incoming_unread=?, item_title=? "
                         "WHERE channel_id=?",
                         (
                             now, int(row.peer_title_present), int(row.item_title_present),
                             int(row.preview_present), row.preview_at,
                             None if row.read_state is None else int(row.read_state), row.last_sender,
                             int(row.incoming_unread),
+                            row.item_title,
                             row.channel_id,
                         ),
                     )
@@ -541,3 +555,69 @@ class Store:
             "newly_observed_channels": new_channels,
             "unread_activity_signals": unread_signals,
         }
+
+    def channel_listing_route(self, chat_id: str) -> dict[str, str] | None:
+        row = self.db.execute(
+            "SELECT listing_id,display_title,normalized_title,status,observed_at_utc "
+            "FROM channel_listing_routes WHERE chat_id=?",
+            (chat_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return dict(zip(("listing_id", "display_title", "normalized_title", "status", "observed_at_utc"), row))
+
+    def listing_route_needs_refresh(
+        self, chat_id: str, current_title: str | None, *, max_age_days: int = 30
+    ) -> bool:
+        """Refresh absent, changed, unknown-title or stale channel mappings."""
+        from .listing_config import normalize_listing_title
+
+        cached = self.channel_listing_route(chat_id)
+        current = normalize_listing_title(current_title)
+        if cached is None:
+            return True
+        if current and cached["normalized_title"] != current:
+            return True
+        try:
+            observed = datetime.fromisoformat(cached["observed_at_utc"])
+        except ValueError:
+            return True
+        age = datetime.now(UTC) - observed.astimezone(UTC)
+        return age.days >= max_age_days
+
+    def save_channel_listing_route(
+        self, *, chat_id: str, listing_id: str | None, display_title: str,
+        status: str,
+    ) -> None:
+        """Persist a verified UI title and its unique internal route, if any."""
+        from .listing_config import normalize_listing_title
+
+        if not isinstance(chat_id, str) or not chat_id:
+            raise ValueError("channel ID required")
+        normalized = normalize_listing_title(display_title)
+        if not normalized and status not in {"manual_review", "ambiguous"}:
+            raise ValueError("a verified display title is required")
+        if status not in {"matched", "disabled", "manual_review", "ambiguous"}:
+            raise ValueError("invalid listing route status")
+        if status in {"manual_review", "ambiguous"} and listing_id is not None:
+            raise ValueError("unresolved listing routes cannot retain a profile ID")
+        if status in {"matched", "disabled"} and not listing_id:
+            raise ValueError("matched listing route requires an internal profile ID")
+        with self.db:
+            self.db.execute(
+                "INSERT INTO channel_listing_routes(chat_id,listing_id,display_title,normalized_title,status,observed_at_utc) "
+                "VALUES(?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET listing_id=excluded.listing_id, "
+                "display_title=excluded.display_title,normalized_title=excluded.normalized_title, "
+                "status=excluded.status,observed_at_utc=excluded.observed_at_utc",
+                (chat_id, listing_id, display_title.strip(), normalized, status, utc_now()),
+            )
+
+    def channel_listing_routes(self, *, unresolved_only: bool = False) -> list[dict[str, str | None]]:
+        """List route metadata for the local review queue; no message text."""
+        where = "WHERE status IN ('disabled','manual_review','ambiguous')" if unresolved_only else ""
+        rows = self.db.execute(
+            "SELECT chat_id,listing_id,display_title,status,observed_at_utc "
+            f"FROM channel_listing_routes {where} ORDER BY observed_at_utc DESC LIMIT 500"
+        ).fetchall()
+        keys = ("chat_id", "listing_id", "display_title", "status", "observed_at_utc")
+        return [dict(zip(keys, row)) for row in rows]

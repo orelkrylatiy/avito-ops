@@ -21,5 +21,5 @@ set -a
 source .env.local
 set +a
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
-printf '%s\n' 'Starting list-only monitoring in foreground; no messages will be sent. Press Ctrl+C to stop.' >&2
-exec .venv/bin/avito-worker --db "${AVITO_DB_PATH:-.avito-local/worker.sqlite3}" list-watch --adaptive
+printf '%s\n' 'Starting foreground list monitoring with bounded ad-title routing; opening an unmapped chat may mark it read. No messages will be sent. Press Ctrl+C to stop.' >&2
+exec .venv/bin/avito-worker --db "${AVITO_DB_PATH:-.avito-local/worker.sqlite3}" list-watch --adaptive --route-dialogs

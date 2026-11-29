@@ -11,7 +11,7 @@ from .browser_session import local_cdp_playwright, verify_configured_chrome_prof
 from .guards import HumanRequired, OperationBlocked, ReconRequired, cdp_endpoint, guarded_send
 from .store import Store
 
-_CHAT_ID = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+_CHAT_ID = re.compile(r"^[A-Za-z0-9_~-]{1,200}$")
 _CHANNEL_PATH = re.compile(r"^/profile/messenger/channel/([^/?#]+)/?$")
 
 _SEND_UI_SNAPSHOT_JS = r"""(expectedAccountName) => {

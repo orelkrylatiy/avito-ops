@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import patch
 
 from avito_worker.guards import HumanRequired, OperationBlocked, ReconRequired, guarded_send
-from avito_worker.sender import normalize_send_ui_snapshot, send_one_test_message
+from avito_worker.sender import _validate_chat_id, normalize_send_ui_snapshot, send_one_test_message
 
 
 def ready_snapshot(**overrides):
@@ -85,6 +85,18 @@ class SendGuardTests(unittest.TestCase):
 
 
 class SendUiSnapshotTests(unittest.TestCase):
+    def test_avito_channel_ids_with_tilde_are_supported(self):
+        chat_id = "channel~suffix"
+        _validate_chat_id(chat_id)
+        result = normalize_send_ui_snapshot(
+            ready_snapshot(
+                chat_id=chat_id,
+                path=f"/profile/messenger/channel/{chat_id}",
+            ),
+            chat_id,
+        )
+        self.assertEqual(result["chat_id"], chat_id)
+
     def test_accepts_exact_account_and_test_chat_with_candidates(self):
         result = normalize_send_ui_snapshot(ready_snapshot(), "test-chat")
         self.assertEqual(result["chat_id"], "test-chat")
