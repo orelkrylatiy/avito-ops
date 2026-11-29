@@ -17,13 +17,13 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             "id": "slovak",
             "name": "Пример языка",
             "language": "ru",
-            "humanizer_profile": "ilya",
+            "humanizer_profile": "example-tutor",
             "enabled": True,
             "timezone": "Europe/Moscow",
             "domain": "tutoring",
             "facts": {"teacher": "Тестовый преподаватель", "years_in_example_country": 1},
             "playbook": "Общая стратегия продаж из приватного файла.",
-            "persona_instructions": "Позиционирование выбранной персоны: преподаватель словацкого.",
+            "persona_instructions": "Позиционирование выбранной персоны: преподаватель примерного языка.",
             "offer": Offer(
                 price_rub=1234,
                 price_policy="on_request",
@@ -35,7 +35,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             "voice_description": "Коротко и естественно",
             "voice_prefer": ("Прямой ответ", "Один вопрос максимум"),
             "voice_avoid": ("Канцелярит",),
-            "voice_examples": ("Здравствуйте, чем могу помочь со словацким?",),
+            "voice_examples": ("Здравствуйте, чем могу помочь с примерным языком?",),
         }
         values.update(kwargs)
         return Listing(**values)
@@ -242,7 +242,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
 
     def test_followup_eligibility_is_owned_by_sales_engine(self):
         listing = self.listing(follow_up_enabled=True)
-        conversation = [("user", "Хочу учить словацкий"), ("assistant", "Давайте обсудим цель")]
+        conversation = [("user", "Хочу учить примерный язык"), ("assistant", "Давайте обсудим цель")]
         for state in (
             SalesRuntimeContext(do_not_contact=True),
             SalesRuntimeContext(client_refused=True),
@@ -265,7 +265,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
     def test_followup_uses_same_sales_packet(self):
         listing = self.listing(follow_up_enabled=True)
         conversation = [
-            ("user", "Хочу переехать в Словакию"),
+            ("user", "Хочу переехать в примерную страну"),
             ("assistant", "Можем начать с цели переезда"),
         ]
         plan = SalesEngine().plan_followup(
