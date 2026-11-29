@@ -13,7 +13,7 @@ Repository head reviewed: `282476993a5c612dbbb31afb1b9d2ea6d76cbd54`
 | G3 — Telegram | Idempotent notification transport and delivery queue | **NOT STARTED** | No Telegram transport or credentials are configured. |
 | G4 — review-only AI drafts | Connect verified messages, listing facts and trusted state to Humanizer | **FOUNDATION ONLY** | Sales Engine, Store state and Humanizer adapter exist; `chat-synthetic` tests only a synthetic MockProvider path. No live chat reaches Humanizer and no live draft is created. |
 | G5 — production approval and sender | Per-draft approval, single-use outbox, fresh verification and visible send reconciliation | **NOT STARTED** | A separate manual `send-test` exists only for an owner-controlled `AVITO_TEST_CHAT_ID`; it is not a production sender. |
-| G6 — Listing Harness | Assisted listing preparation/edit/publication | **SEPARATE / EXISTING** | Kept independent from Messenger. Any publication or paid action still requires explicit approval. |
+| G6 — Listing Harness | Assisted listing preparation/edit/publication | **SEPARATE / ON DEMAND** | Run only when the owner explicitly requests an ad task. Never part of Messenger polling or lead handling; publication and paid actions still require explicit approval. |
 
 ## What is already implemented
 
@@ -23,6 +23,7 @@ Repository head reviewed: `282476993a5c612dbbb31afb1b9d2ea6d76cbd54`
 - Bounded listing-title routing. The route scanner reads the displayed ad title and maps only exact names/aliases; unknown, ambiguous and disabled routes remain in manual review.
 - Passive, bounded WebSocket metadata diagnostics. No stable new-message event has been established; diagnostics do not wake the reader.
 - Project-owned Sales Engine and a thin Humanizer adapter. Commercial decisions stay in Sales Engine; Humanizer generates wording only.
+- Private runtime configuration: route-only listing manifest, external per-persona JSON profiles and one shared external sales-strategy file. Real persona facts and sales copy are not stored in code or tracked repository files.
 - An allowlisted, manually typed, one-shot test sender. It records attempt state before one UI click and never retries an uncertain result.
 
 ## Explicit non-capabilities
