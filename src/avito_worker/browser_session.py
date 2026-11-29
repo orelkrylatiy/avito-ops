@@ -78,7 +78,9 @@ def _profile_path(user_data_dir: str | None) -> Path:
     return path
 
 
-def _running_chrome_uses_profile(profile: Path, cdp_port: int | None = None) -> bool:
+def _running_chrome_uses_profile(
+    profile: Path, cdp_port: int | None = None, profile_directory: str | None = None
+) -> bool:
     proc_root = Path("/proc")
     try:
         entries = list(proc_root.iterdir())
@@ -125,10 +127,37 @@ def _running_chrome_uses_profile(profile: Path, cdp_port: int | None = None) -> 
                     for match in re.finditer(r"--remote-debugging-port=(\d+)", joined)
                 )
                 if str(cdp_port) in ports:
-                    return True
+                    if profile_directory is None:
+                        return True
+                    profiles = [
+                        arg.split("=", 1)[1]
+                        for arg in args
+                        if arg.startswith("--profile-directory=")
+                    ]
+                    profiles.extend(
+                        match.group(1)
+                        for match in re.finditer(r"--profile-directory=(\S+)", joined)
+                    )
+                    return profile_directory in profiles
             except OSError:
                 continue
     return False
+
+
+def verify_configured_chrome_profile(
+    user_data_dir: str | None, profile_directory: str | None, cdp_url: str
+) -> None:
+    """Fail closed unless the configured loopback CDP belongs to the profile."""
+    profile = _profile_path(user_data_dir)
+    port = urlparse(cdp_endpoint(cdp_url)).port
+    if (
+        not profile_directory
+        or not port
+        or not _running_chrome_uses_profile(profile, port, profile_directory)
+    ):
+        raise HumanRequired(
+            "The configured CDP endpoint is not owned by the configured Chrome profile."
+        )
 
 
 def _chrome_executable() -> str:

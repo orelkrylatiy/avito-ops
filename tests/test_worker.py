@@ -13,6 +13,10 @@ from avito_worker.adapters import FixtureReader, normalize_live_snapshot
 from avito_worker.browser_session import chrome_command, ensure_messenger_open
 from avito_worker.cli import parser
 from avito_worker.core import run_once
+from avito_worker.conversation_list import (
+    ConversationPreview,
+    normalize_conversation_rows,
+)
 from avito_worker.guards import (
     HumanRequired,
     OperationBlocked,
@@ -59,6 +63,87 @@ class WorkerTest(unittest.TestCase):
         self.run_reader("inbox-initial.json", bootstrap=True)
         with self.assertRaises(RuntimeError):
             self.run_reader("inbox-new.json", bootstrap=True)
+
+    def preview(self, channel_id, *, read_state=False, preview_at="2026-11-29T10:00:00Z"):
+        return ConversationPreview(
+            channel_id, True, True, True, preview_at, read_state, "unknown"
+        )
+
+    def test_channel_bootstrap_deduplicates_and_ignores_reordering(self):
+        first = [self.preview("channel-a"), self.preview("channel-b")]
+        self.assertEqual(self.store.observe_channels(first, bootstrap=True), {
+            "visible_rows": 2, "newly_observed_channels": 0
+        })
+        reordered = [self.preview("channel-b"), self.preview("channel-a")]
+        self.assertEqual(self.store.observe_channels(reordered), {
+            "visible_rows": 2, "newly_observed_channels": 0
+        })
+        self.assertEqual(self.store.observe_channels(reordered), {
+            "visible_rows": 2, "newly_observed_channels": 0
+        })
+
+    def test_channel_grouping_and_identical_previews_never_create_message_ids(self):
+        # Two rows may have identical visible preview content/time; only Avito's
+        # stable channel IDs distinguish conversations. No message identity is inferred.
+        rows = [self.preview("channel-a"), self.preview("channel-b")]
+        self.store.observe_channels(rows, bootstrap=True)
+        self.assertEqual(self.store.observe_channels(rows), {
+            "visible_rows": 2, "newly_observed_channels": 0
+        })
+        count = self.store.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_channel_list_failure_does_not_advance_state(self):
+        initial = [self.preview("channel-a")]
+        self.store.observe_channels(initial, bootstrap=True)
+        before = self.store.db.execute(
+            "SELECT channel_id,last_seen_at FROM observed_channels ORDER BY channel_id"
+        ).fetchall()
+        with self.assertRaisesRegex(ValueError, "duplicate channel"):
+            self.store.observe_channels([self.preview("channel-b"), self.preview("channel-b")])
+        after = self.store.db.execute(
+            "SELECT channel_id,last_seen_at FROM observed_channels ORDER BY channel_id"
+        ).fetchall()
+        self.assertEqual(before, after)
+
+    def test_channel_list_restart_and_newly_visible_channel(self):
+        self.store.observe_channels([self.preview("channel-a")], bootstrap=True)
+        db_path = self.store.path
+        self.store.close()
+        self.store = Store(db_path)
+        self.assertEqual(self.store.observe_channels([
+            self.preview("channel-b"), self.preview("channel-a")
+        ]), {"visible_rows": 2, "newly_observed_channels": 1})
+        self.assertEqual(self.store.observe_channels([
+            self.preview("channel-b"), self.preview("channel-a")
+        ]), {"visible_rows": 2, "newly_observed_channels": 0})
+
+    def test_live_list_rows_require_stable_ids_and_preserve_unknown_sender(self):
+        snapshot = {
+            "origin": "https://www.avito.ru", "path": "/profile/messenger",
+            "account_verified": True, "inbox_loaded": True, "loading": False,
+            "filter_known": True, "filtered": False,
+            "explicit_empty": False,
+            "rows": [{"channel_id": "stable-id", "identity_matches": True, "read_state": False,
+                      "preview_present": True, "preview_at": "2026-11-29T10:00:00Z",
+                      "last_sender": "unknown"}],
+        }
+        row = normalize_conversation_rows(snapshot)[0]
+        self.assertEqual(row.channel_id, "stable-id")
+        self.assertIs(row.read_state, False)
+        self.assertEqual(row.last_sender, "unknown")
+        with self.assertRaisesRegex(ReconRequired, "stable channel ID"):
+            normalize_conversation_rows(snapshot | {"rows": [{"channel_id": "", "identity_matches": False}]})
+        with self.assertRaisesRegex(ReconRequired, "duplicate channel"):
+            normalize_conversation_rows(snapshot | {"rows": [
+                snapshot["rows"][0], snapshot["rows"][0]
+            ]})
+        with self.assertRaisesRegex(ReconRequired, "do not agree"):
+            normalize_conversation_rows(snapshot | {"rows": [
+                snapshot["rows"][0] | {"identity_matches": False}
+            ]})
+        with self.assertRaisesRegex(ReconRequired, "not explicitly shown"):
+            normalize_conversation_rows(snapshot | {"rows": []})
 
     def test_outgoing_last_does_not_trigger_draft(self):
         self.run_reader("inbox-initial.json", bootstrap=True)

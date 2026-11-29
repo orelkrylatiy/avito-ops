@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-browser = ["playwright>=1.55,<2"]
+browser = ["playwright==1.60.0"]
 humanizer = ["humanizer-framework @ git+https://github.com/orelkrylatiy/humanizer-framework.git@6e931d0da7f84f809728c61fb894fca667fc40cb"]
 
 [project.scripts]

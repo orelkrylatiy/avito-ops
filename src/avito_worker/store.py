@@ -48,6 +48,17 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT NOT NULL,
     detail TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS observed_channels (
+    channel_id TEXT PRIMARY KEY,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    peer_title_present INTEGER NOT NULL,
+    item_title_present INTEGER NOT NULL,
+    preview_present INTEGER NOT NULL,
+    preview_at TEXT NOT NULL,
+    read_state INTEGER,
+    last_sender TEXT NOT NULL CHECK(last_sender IN ('seller','unknown'))
+);
 CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
 """
 
@@ -206,3 +217,57 @@ class Store:
             dict(zip(("id", "chat_id", "source_message_id", "status"), row))
             for row in rows
         ]
+
+    @property
+    def channel_list_bootstrapped(self) -> bool:
+        return self.db.execute(
+            "SELECT 1 FROM meta WHERE key='channel_list_bootstrapped'"
+        ).fetchone() is not None
+
+    def observe_channels(self, rows, *, bootstrap: bool = False) -> dict[str, int]:
+        """Persist stable channel IDs only; new means newly observed in visible rows."""
+        if not self.channel_list_bootstrapped and not bootstrap:
+            raise RuntimeError("Run list-bootstrap once before periodic channel scans")
+        if bootstrap and self.channel_list_bootstrapped:
+            raise RuntimeError("Channel-list bootstrap has already been performed")
+        ids = [row.channel_id for row in rows]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate channel IDs in list snapshot")
+        now = utc_now()
+        new_channels = 0
+        with self.db:
+            for row in rows:
+                cursor = self.db.execute(
+                    "INSERT OR IGNORE INTO observed_channels "
+                    "(channel_id,first_seen_at,last_seen_at,peer_title_present,item_title_present,"
+                    "preview_present,preview_at,read_state,last_sender) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        row.channel_id, now, now, int(row.peer_title_present),
+                        int(row.item_title_present), int(row.preview_present), row.preview_at,
+                        None if row.read_state is None else int(row.read_state), row.last_sender,
+                    ),
+                )
+                if cursor.rowcount:
+                    new_channels += 0 if bootstrap else 1
+                else:
+                    self.db.execute(
+                        "UPDATE observed_channels SET last_seen_at=?, peer_title_present=?, "
+                        "item_title_present=?, preview_present=?, preview_at=?, read_state=?, last_sender=? "
+                        "WHERE channel_id=?",
+                        (
+                            now, int(row.peer_title_present), int(row.item_title_present),
+                            int(row.preview_present), row.preview_at,
+                            None if row.read_state is None else int(row.read_state), row.last_sender,
+                            row.channel_id,
+                        ),
+                    )
+            if bootstrap:
+                self.db.execute(
+                    "INSERT INTO meta(key,value) VALUES ('channel_list_bootstrapped',?)", (now,)
+                )
+            self.db.execute(
+                "INSERT INTO events(at,kind,detail) VALUES (?,?,?)",
+                (now, "channel_list_bootstrap" if bootstrap else "channel_list_poll",
+                 f"visible_rows={len(rows)} newly_observed_channels={new_channels}"),
+            )
+        return {"visible_rows": len(rows), "newly_observed_channels": new_channels}

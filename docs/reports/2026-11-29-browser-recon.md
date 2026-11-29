@@ -77,6 +77,59 @@ Follow-up configuration and checks later on 2026-11-29:
 4. Test two identical messages, grouped messages, ordering changes, refresh and pagination with synthetic fixtures.
 5. Only after those gates pass, perform one authorized read-only bootstrap and two repeated `once` runs. Do not send messages or run Listing Harness simultaneously with the Messenger worker.
 
+## Read-only list pass — 2026-11-29 (no dialog navigation)
+
+This pass reattached to the same Work Chrome and inspected only the rendered list DOM.
+It did not refresh the page, focus a row, or open a conversation.
+
+- Ten visible `channels/channelLink` rows each had a stable channel route and a
+  `data-id` on `channels/channel`; all 10 route IDs matched their row `data-id`.
+- Nine rows had `channels/last-message`, `channels/user-title`, `channels/item-title`
+  and `channels/channel-datetime`. One visible row had only the channel marker and
+  route. The preview is a single DOM container with nested content; body text is not
+  retained by the observer.
+- `channels/channel` had `data-read=false` on one row, `true` on eight rows, and no
+  value on one row. This establishes that the attribute exists but not its exact
+  Avito semantics or whether `false` always means unread incoming. The implementation
+  preserves the boolean as metadata and does not classify a message from it.
+- The `icon/messenger-statusRead` and `icon/messenger-statusDelivered` markers occurred
+  on some preview rows and semantically indicate seller-side message status. Rows
+  without either marker remain `last_sender=unknown`; absence is not treated as proof
+  of an incoming message. Preview text, row order, and timestamps are never used as
+  message IDs.
+- A passive 18-second CDP Network observation after the sockets were already open
+  received zero WebSocket frames. No reload, private request replay, auth data access,
+  or raw frame persistence occurred. Together with the earlier sampled JSON-RPC
+  response, this still does not prove a usable new-message event. No WebSocket wake-up
+  consumer is enabled.
+
+## List-only implementation decision
+
+Added `ConversationListReader` and `list-bootstrap` / `list-once`. They read the
+currently visible list without opening rows, require a matching visible account,
+known unfiltered state, and exact agreement between route ID and row `data-id`.
+SQLite stores only channel IDs and metadata flags/timestamps, not preview body text.
+`newly_observed_channels` means an ID was not in the local ledger; it is deliberately
+not called a new conversation because pagination/virtualization and full-list
+coverage remain unknown. A first explicit bootstrap seeds current rows without
+emitting new-channel counts. Database writes are transactional and deduplicated by
+stable channel ID.
+
+This is useful for safe periodic list observation, but it is not a reliable incoming
+message monitor yet: no stable message ID is exposed in list previews, unread
+semantics are unverified, some preview rows lack item metadata, and the visible list
+may be partial. The legacy message ingestion remains fail-closed. Systemd templates
+now read `.env.local` for CDP/profile/account settings and run only `list-once`; they
+remain templates and were not enabled.
+
+## CI repair
+
+The latest failing GitHub Actions run failed two Humanizer tests because the workflow
+installed only the base package. CI now installs both optional extras. Playwright is
+pinned to `1.60.0`; Humanizer remains pinned to an immutable Git commit. The workflow
+checks both imports and the Playwright version before running offline Python and
+Listing Harness tests. No account data or real message text is used.
+
 To reproduce the current live guard without exposing credentials:
 
 ```bash

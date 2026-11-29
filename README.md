@@ -2,7 +2,7 @@
 
 Small, local-first project for the owner of an Avito account. **No Avito Developer API, no React app, no FastAPI backend.** Two deliberately separate workflows:
 
-1. **Messenger Worker (primary):** periodic browser-based inbox inspection, stable IDs, SQLite ingestion, human review queue. `CDPReader` now inspects the authorized inbox read-only and fails closed; live ingestion is still blocked until Avito exposes a verified complete conversation set and stable message IDs, direction and timestamps.
+1. **Messenger Worker (primary):** read-only conversation-list observations by stable channel ID, plus a separate message ingestion pipeline that remains fail-closed until Avito exposes stable message IDs, direction, timestamps and complete coverage.
 2. **Listing Harness (secondary):** preserved Node helper, manifest, ledger and Playwright CLI instructions for preparation and carefully authorized publication/editing. It never silently pays or promotes.
 
 ## What is actually working now
@@ -12,9 +12,12 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
 - Idempotent storage of messages and review tasks (SQLite uniqueness).
 - Distinguish inbound from outbound, never answer your own outgoing message.
 - Read-only CDP connectivity and inbox-state probe against the user's existing Chrome.
+- Read-only list scan records visible channel IDs, row metadata, preview timestamps,
+  and explicit seller delivery/read markers without opening conversations. A channel is
+  reported only as newly observed, not as a confirmed new chat or incoming message.
 - Existing listing Harness and its offline tests.
 
-**Not working yet:** ingestion from the live inbox, WS event consumer, Telegram integration, AI composer, sending messages, VPS deployment integration. DOM markers and WebSocket lifecycle were observed locally; they are not yet a reliable message identity contract. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
+**Not working yet:** reliable live message ingestion, complete conversation coverage, WebSocket wake-up consumer, Telegram integration, AI composer, sending messages. The list rows do not expose message IDs or reliable sender direction for every preview. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
 
 ## Quickstart: offline
 
@@ -71,6 +74,8 @@ browser. The current live reader still refuses incomplete conversation data.
 | `tasks` | List review task IDs and chat IDs, not private message texts |
 | `probe-cdp --cdp URL` | Connectivity and count of Avito tabs, nothing more |
 | `open-messenger` | Reuse/start the configured Work Chrome and open the inbox page |
+| `list-bootstrap` | Seed IDs from currently visible rows; creates no message tasks |
+| `list-once` | Record visible rows and report previously unseen stable channel IDs |
 
 The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
 
@@ -112,6 +117,8 @@ included.
 For the authorized Work Chrome, load the ignored local configuration with
 `set -a; source .env.local; set +a`, then run
 `env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY avito-worker probe-cdp`.
-The worker attaches to the running browser; it does not launch Chrome from the
-profile path. The current Avito DOM does not provide verified full inbox
-coverage, so live `once` and bootstrap refuse non-empty inboxes.
+The list-only commands require the expected account name, configured CDP endpoint,
+user-data directory and profile directory to match the running Chrome process. They do
+not navigate to or open a dialog. The systemd template reads these settings from
+`.env.local` and is intentionally not enabled. Bootstrap its channel ledger manually
+before scheduling; list coverage and unread semantics are still unverified.

@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   offline:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -16,13 +16,15 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.12.16'
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.22.1'
       - name: Python offline tests
         run: |
-          python -m pip install -e .
+          python -m pip install -e '.[browser,humanizer]'
+          python -m playwright --version
+          python -c "import humanizer_framework; print('Humanizer Framework installed')"
           python -m unittest discover -s tests -p 'test_*.py'
       - name: Harness offline tests
         run: node --test harness/*.test.mjs

@@ -1,11 +1,12 @@
-# TEMPLATE ONLY: do not enable until G2 verified live reader + single-process lock.
+# TEMPLATE ONLY: intentionally not enabled. This polls visible list metadata only.
 [Unit]
-Description=Avito Worker bounded inbox poll (requires persistent user Chrome)
+Description=Avito Ops read-only visible conversation-list scan
 After=network-online.target
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/avito-ops
-ExecStart=%h/avito-ops/.venv/bin/avito-worker --db %h/.local/share/avito-worker/worker.sqlite3 once --cdp http://127.0.0.1:9222
+WorkingDirectory=%h/projects/avito-ops
+EnvironmentFile=-%h/projects/avito-ops/.env.local
+ExecStart=%h/projects/avito-ops/.venv/bin/avito-worker --db %h/.local/share/avito-worker/worker.sqlite3 list-once
 NoNewPrivileges=true
 

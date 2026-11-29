@@ -12,8 +12,9 @@ import sys
 from pathlib import Path
 
 from .adapters import CDPReader, FixtureReader
-from .browser_session import ensure_messenger_open
+from .browser_session import ensure_messenger_open, verify_configured_chrome_profile
 from .core import run_once
+from .conversation_list import ConversationListReader
 from .store import Store
 
 LOGGER = logging.getLogger("avito_worker")
@@ -40,6 +41,14 @@ def parser() -> argparse.ArgumentParser:
         )
         if name == "watch":
             cmd.add_argument("--interval", type=int, default=900)
+    for name in ("list-bootstrap", "list-once"):
+        cmd = commands.add_parser(name)
+        cmd.add_argument("--cdp", help="Loopback CDP endpoint for the already-open inbox")
+        cmd.add_argument(
+            "--expected-account-name",
+            default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
+            help="Exact visible seller/profile name used as an account guard",
+        )
     probe = commands.add_parser("probe-cdp")
     probe.add_argument(
         "--cdp", default=os.environ.get("AVITO_CDP_URL", "http://127.0.0.1:9222")
@@ -90,6 +99,25 @@ async def execute(args: argparse.Namespace) -> None:
         return
     store = Store(Path(args.db))
     try:
+        if args.action in ("list-bootstrap", "list-once"):
+            cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
+            if not cdp_url:
+                raise ValueError("Set AVITO_CDP_URL or pass --cdp")
+            verify_configured_chrome_profile(
+                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY"),
+                cdp_url,
+            )
+            rows = await ConversationListReader(
+                cdp_url, expected_account_name=args.expected_account_name
+            ).read_rows()
+            result = store.observe_channels(rows, bootstrap=args.action == "list-bootstrap")
+            LOGGER.info(
+                "channel_list_scan visible_rows=%d newly_observed_channels=%d scope=visible_rows_only",
+                result["visible_rows"], result["newly_observed_channels"],
+            )
+            print(json.dumps(result, ensure_ascii=False))
+            return
         if args.action == "telegram-dry-run":
             from .notifications import telegram_dry_run
 

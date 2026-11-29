@@ -21,7 +21,15 @@ When Avito requests login/MFA/CAPTCHA, stop; owner handles it manually in the sa
 
 ## Draft systemd templates
 
-Templates are in `deploy/systemd/` and **must not be enabled until the verified live adapter and a single-process lock exist**. Update the path, user, environment and browser ownership for your host; test `once` manually first. The CLI can start Chrome when it is stopped, using the configured persistent profile; it refuses to start a second instance if that same profile is already in use without CDP.
+Templates are in `deploy/systemd/` and are **not enabled**. The service reads
+`%h/projects/avito-ops/.env.local` through `EnvironmentFile`, so the configured
+CDP port, Chrome user-data directory, profile directory and expected visible
+account name are used by `list-once`. The worker checks that the running Chrome
+process owns that profile and CDP port. It does not start Chrome or open dialogs.
+Run `list-bootstrap` manually against the intended account before enabling the
+timer; the scan tracks newly observed visible channel IDs only, not confirmed new
+conversations or incoming messages. It is not suitable for unattended use until
+list coverage and unread semantics have been verified.
 
 Do not claim automatic recovery from a CAPTCHA or login expiration. Send a human-action alert instead once Telegram exists.
 
