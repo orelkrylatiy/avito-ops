@@ -18,7 +18,7 @@ from .guards import ReconRequired, cdp_endpoint
 
 _FIELDS = frozenset({'jsonrpc', 'id', 'method', 'event', 'result', 'params', 'error'})
 # Keep only static-looking RPC/event identifiers; never log IDs, params or results.
-_RPC_LABEL = re.compile(r"(?:[a-z][a-z0-9_-]{0,31}\\.[A-Za-z][A-Za-z0-9_.:-]{0,79}|subscribeV2)\\Z")
+_RPC_LABEL = re.compile(r"^(?:[a-z][a-z0-9_-]{0,31}[.][A-Za-z][A-Za-z0-9_.:-]{0,79}|subscribeV2)$")
 _MAX_BYTES = 256 * 1024
 _MAX_FILES = 10
 
