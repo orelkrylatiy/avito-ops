@@ -62,7 +62,7 @@ sent and no follow-up was created.
   real follow-up plan is eligible. Timezone scheduling remains covered only by
   the offline Python suite; no follow-up was generated or sent.
 - The German title currently has no configured profile and resolves to
-  `manual_review`. A profile/aliases/facts/playbook must be supplied before it
+  `manual_review`. A private persona profile and exact aliases must be supplied before it
   can select a persona.
 
 ## Checks
