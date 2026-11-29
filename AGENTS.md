@@ -27,14 +27,14 @@ Real sales content is **configuration data, never Python/JavaScript constants**.
 
 The ignored local directory is the only home for real account/persona context:
 
-\`\`\`text
+```text
 .avito-local/
   sales-playbook.md       # shared sales strategy, common to configured accounts
   listings.json           # Avito listing IDs/titles/aliases -> persona_id
   personas/
     <persona_id>.json     # facts, offer, positioning, voice and follow-up settings
   worker.sqlite3          # verified per-chat state and message history
-\`\`\`
+```
 
 - Load paths through AVITO_LISTING_CONFIG_PATH, AVITO_PERSONA_DIR and
   AVITO_SALES_PLAYBOOK_PATH; defaults are documented in .env.example.
@@ -97,10 +97,10 @@ maxSpendRub=0 and all existing approval guardrails.
   successful reader.
 - Run before handoff:
 
-\`\`\`bash
+```bash
 python -m unittest discover -s tests -p 'test_*.py'
 node --test harness/*.test.mjs
-\`\`\`
+```
 
 Report changed paths, tests actually run and exact results, unverified
 assumptions, remaining blockers, and whether any real account action occurred.
