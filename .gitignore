@@ -1,98 +1,28 @@
-# ─── Python ──────────────────────────────────────────────────────────────
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-
-# ─── Артефакты приложения (создаются при запуске) ────────────────────────
-cache.db
-outreach.db
-it_outreach.db
-smoke_cache.db
-resale_cache.db
-agents.db*
-logs/
-debug/
-tmp/
-trash/
-
-# Профиль Playwright — личные куки и сессия, не коммитить
-.pw-profile/
-
-# ─── Node / фронтенд ─────────────────────────────────────────────────────
-node_modules/
-*.log
-frontend/dist/
-
-# ─── Markdown ────────────────────────────────────────────────────────────
-# Публичны: README, инструкции для ИИ-агентов (CLAUDE.md, AGENTS.md) и docs/
-# (разборы прогонов, спеки, интеграции). Рабочая кухня — docs/_internal/.
-*.mdc
-
-# ─── Локальные настройки ИИ-инструментов ─────────────────────────────────
-.agents/
-.codex/
-.superpowers/
-.claude/settings.local.json
-.claude/worktrees/
-.cursor/
-.cursorrules
-.windsurf/
-.windsurfrules
-.aider*
-.continue/
-.mcp.json
-.claudeignore
-.artifact_deps/
-skills-lock.json
-docs/_internal/
-
-# ─── Секреты окружения — никогда не коммитить ────────────────────────────
+# Runtime data and browser credentials
 .env
 .env.*
 !.env.example
-*.env
-secrets.json
-
-# ─── Кэш инструментов разработки ─────────────────────────────────────────
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
-htmlcov/
-
-# ─── ОС и редакторы ──────────────────────────────────────────────────────
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
-*.swp
-
-*.db
-
-# Профили и сессии браузера, дампы
-avito-chrome-profile/
-*.har
-cookies*.json
-storage_state*.json
-library/
+.avito-local/
 *.sqlite
 *.sqlite3
-*.db-wal
-*.db-shm
-*.db-journal
-*.sqlite-wal
-*.sqlite-shm
-*.sqlite-journal
 *.sqlite3-wal
 *.sqlite3-shm
-*.sqlite3-journal
+**/user-data-dir/
+**/chrome-profile/
+**/storage-state*.json
+**/playwright-report/
+**/test-results/
 screenshots/
-*.trace.zip
+traces/
+debug/
+.pytest_cache/
+__pycache__/
+*.pyc
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+node_modules/
+.DS_Store
 
-# Private Harness manifests, evidence and durable operation state
-.avito-local/
-
-# Playwright CLI local snapshots may contain account data
-.playwright-cli/
-.playwright/

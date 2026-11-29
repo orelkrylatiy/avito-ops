@@ -1,0 +1,12 @@
+# TEMPLATE ONLY: do not enable until G2 verified live reader + single-process lock.
+[Unit]
+Description=Periodic Avito inbox check
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=15
+
+[Install]
+WantedBy=timers.target
+

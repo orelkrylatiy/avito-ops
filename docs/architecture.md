@@ -1,0 +1,56 @@
+# Architecture: capture != decide != send
+
+## Scope
+
+Read Avito inbox through a user-owned browser; normalize into stable events; store history locally; route new inbound messages for human review; later add Telegram notification and fact-grounded replies. Listing Harness remains an independent agent-assisted tool.
+
+```text
+Dedicated Chrome profile (local Linux or VPS)
+          |
+  live adapter (TBD: DOM, socket observation)
+          |
+  normalized Chat/Message records
+          |
+   SQLite inbox and review tasks
+          |
+  [future] policy/AI draft composer
+          |
+  [future] Telegram approval UI
+          |
+  [future] one-shot guarded UI sender
+```
+
+## Boundaries
+
+| Component | Responsibility | Must never do |
+| --- | --- | --- |
+| Reader adapter | Read verified browser state and produce stable IDs/direction | Draft/send, store DB state, decide price |
+| Core | Select new messages, route to review | Depend on CSS selectors |
+| Store | Transactional ingestion, uniqueness, bootstrap flag, draft lifecycle | Parse Avito HTML |
+| Composer (future) | Propose replies based on approved facts | Confirm unavailable slots, invent pricing |
+| Sender (future) | Execute exactly one human-approved UI send | Blind retries, self-replies |
+| Listing Harness | Prepare/edit/publish only after authorization | Messaging or changing ad spend |
+
+## Durable facts
+
+- `messages` has primary key `(chat_id, message_id)`.
+- `drafts` has unique `(chat_id, source_message_id)`.
+- Historical first snapshot is recorded by `bootstrap`, **not** turned into leads.
+- A task is created only when the latest verified observed chat message is **incoming and newly discovered**.
+- Current task text is NULL: the composer is not yet implemented. No generated text can be accidentally sent.
+- `Store.ingest` writes transactionally.
+- A live DOM mismatch raises `ReconRequired` rather than returning `[]`.
+- The CLI prints counts/IDs, not private message bodies.
+
+## Known future design edges
+
+- Multiple new incoming messages in one poll become one review task for the last message of that chat. Preserve full chat history for drafting and avoid repeated notifications.
+- Message IDs can be missing in Avito DOM. The future adapter must derive stable IDs only from proven stable elements; identical texts and timestamps are a required test. Don't use chat order or text alone as the key.
+- Opening a chat may mark it read; don't use unread marker as the only indication of new messages.
+- Live browser errors/partial pagination require a distinguishable failure state, not "zero messages".
+- Real sender must record durable `sending/unknown` before the click and reconcile on visible outbound confirmation; no retries of irreversible clicks.
+- `watch` is a low-frequency loop; for a single-shot VPS timer use `once`. Implement single-instance process lock before production.
+- Remote Chrome MCP is an optional browser host/human handoff, not a business-logic dependency.
+
+See `docs/contracts.md` and `docs/recon-playbook.md`.
+
