@@ -130,6 +130,10 @@ confirmation. Configure `AVITO_TEST_CHAT_ID` in the private `.env.local` with th
 channel ID of an owner-controlled test conversation. Do not point this setting at
 a real customer chat.
 
+Stop `list-watch` and any other Worker process using the same SQLite database
+before running either command: the database has a single-instance lock. Keep the
+Listing Harness closed as well because both workflows use the same Chrome profile.
+
 Opening a conversation can mark it read. First inspect the UI without sending:
 
 ```bash
