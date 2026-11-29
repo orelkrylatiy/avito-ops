@@ -27,12 +27,13 @@ class SendGuardTests(unittest.TestCase):
     def test_explicit_one_shot_test_send_is_authorized(self):
         result = guarded_send(
             target_chat_id="test-chat",
+            allowlisted_chat_id="test-chat",
             visible_chat_id="test-chat",
             expected_account_name="Synthetic Seller",
             account_verified=True,
             body="Hello test",
             reviewed_body="Hello test",
-            confirmation="SEND chat",
+            confirmation="SEND test-chat",
         )
         self.assertIsNone(result)
 
@@ -44,7 +45,7 @@ class SendGuardTests(unittest.TestCase):
             "account_verified": True,
             "body": "Hello test",
             "reviewed_body": "Hello test",
-            "confirmation": "SEND chat",
+            "confirmation": "SEND test-chat",
         }
         for change in (
             {"visible_chat_id": "another-chat"},
