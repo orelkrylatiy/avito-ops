@@ -45,7 +45,7 @@ class FollowupOutboxTests(unittest.TestCase):
         self.assertFalse(self.outbox.claim_once(item))
         with self.assertRaises(OperationBlocked):
             guarded_send(
-                target_chat_id='chat', visible_chat_id='different-chat',
+                target_chat_id='chat', allowlisted_chat_id='chat', visible_chat_id='different-chat',
                 expected_account_name='Synthetic Seller', account_verified=True,
                 body='Synthetic follow-up', reviewed_body='Synthetic follow-up',
                 confirmation='SEND chat',
