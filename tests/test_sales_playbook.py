@@ -281,7 +281,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.action, "one_soft_followup")
         self.assertEqual(plan.message_type, "follow_up")
         self.assertEqual(plan.context["conversation_state"]["available_slots"], ["суббота 11:00 по Москве"])
-        self.assertIn("единственный мягкий", "\n".join(plan.business_rules))
+        self.assertEqual(plan.objective, "one_soft_followup")
+        self.assertIn("Общая стратегия продаж из приватной конфигурации", "\n".join(plan.business_rules))
 
     def test_synthetic_chat_pipeline_uses_mock_provider_and_never_sends(self):
         fixture = Path(__file__).parent / "fixtures" / "chat-reply-synthetic.json"
