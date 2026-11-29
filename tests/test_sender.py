@@ -49,6 +49,7 @@ class SendGuardTests(unittest.TestCase):
             "confirmation": "SEND test-chat",
         }
         for change in (
+            {"allowlisted_chat_id": "another-chat"},
             {"visible_chat_id": "another-chat"},
             {"account_verified": False},
             {"reviewed_body": "Changed after review"},
