@@ -189,6 +189,7 @@ async def send_one_test_message(
     store: Store,
     cdp_url: str,
     chat_id: str,
+    allowlisted_chat_id: str,
     expected_account_name: str,
     user_data_dir: str | None,
     profile_directory: str | None,
@@ -239,6 +240,7 @@ async def send_one_test_message(
             raise ReconRequired("Avito's send button is not enabled for this message.")
         guarded_send(
             target_chat_id=chat_id,
+            allowlisted_chat_id=allowlisted_chat_id,
             visible_chat_id=snapshot["chat_id"],
             expected_account_name=expected_account_name,
             account_verified=snapshot["account_verified"],
