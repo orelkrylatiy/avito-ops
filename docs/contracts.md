@@ -67,7 +67,7 @@ Separate `harness/example.manifest.json` and `skills/avito-card-creation/SKILL.m
 
 ## Sales Engine and Humanizer contract (offline-only)
 
-## Private listing and persona configuration
+### Private listing and persona configuration
 
 Real business context is loaded from ignored local files; it is not embedded in
 the code or committed repository content.
