@@ -231,7 +231,7 @@ async def send_one_test_message(
         )
         body_normalized = " ".join(body.split())
         before_count = await page.locator('[data-marker="messageText"]').evaluate_all(
-            r"(nodes, text) => { const n = s => (s || '').replace(/\\s+/g, ' ').trim(); return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
+            r"(nodes, text) => { const n = s => (s || '').replace(/\s+/g, ' ').trim(); return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
             body,
         )
         try:
