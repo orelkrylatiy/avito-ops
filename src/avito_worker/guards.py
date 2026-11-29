@@ -38,6 +38,7 @@ def cdp_endpoint(value: str) -> str:
 def guarded_send(
     *,
     target_chat_id: str,
+    allowlisted_chat_id: str,
     visible_chat_id: str,
     expected_account_name: str,
     account_verified: bool,
@@ -53,6 +54,8 @@ def guarded_send(
     """
     if not isinstance(target_chat_id, str) or not target_chat_id:
         raise OperationBlocked("A specific test conversation is required")
+    if not allowlisted_chat_id or not hmac.compare_digest(target_chat_id, allowlisted_chat_id):
+        raise OperationBlocked("The requested conversation is not the configured test-chat allowlist")
     if not hmac.compare_digest(target_chat_id, visible_chat_id or ""):
         raise OperationBlocked("The visible conversation does not match the requested target")
     if not isinstance(expected_account_name, str) or not expected_account_name.strip():
@@ -69,7 +72,7 @@ def guarded_send(
     reviewed_hash = hashlib.sha256(reviewed_body.encode("utf-8")).hexdigest()
     if not hmac.compare_digest(body_hash, reviewed_hash):
         raise OperationBlocked("Message changed after human review")
-    required_confirmation = f"SEND {target_chat_id[-4:]}"
+    required_confirmation = f"SEND {target_chat_id}"
     if not isinstance(confirmation, str) or not hmac.compare_digest(
         confirmation, required_confirmation
     ):
