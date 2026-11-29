@@ -142,6 +142,9 @@ This is a building block, not a running follow-up engine: no live scheduler call
 Per-listing quiet-hours are applied when a plan is created; automatic eligibility
 assessment is not implemented. `avito-worker followups` lists stored plan metadata
 without message text. See `docs/examples/listings.example.json` for the config format.
+To inspect one active review draft locally, use `avito-worker followup-draft
+--chat-id CHAT_ID --outbound-message-id MESSAGE_ID`. This prints draft text to
+the terminal; cancelled or stale drafts are not returned, and it does not send.
 No live message IDs or complete histories have been established,
 so do not use list-only observations as evidence for scheduling or sending.
 

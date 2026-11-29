@@ -221,3 +221,21 @@ message-ingestion attempt correctly stopped with `ReconRequired` because complet
 coverage was not established, and ingested no partial message snapshot. No send
 was attempted. Further evidence is still needed for stable message IDs, listing
 IDs, direction and complete history before automation can safely operate.
+
+## Passive attribute check after reconnection
+
+The configured Chrome process/profile and visible account were checked before
+inspecting the already-rendered Messenger list. Without opening a row, the page
+contained 597 channel rows; 22 had `data-read=false`. None of the sampled rows
+contained a descendant with an unread-related `data-marker`, `data-testid`,
+`aria-label` or `title` matching the tested Russian/English terms. This is a
+bounded check of those attributes, not proof that no accessibility signal exists.
+The existing combined indicator remains a candidate, not a verified message ID
+or count. No before/after read-state change was tested in this pass.
+
+590 item-title nodes were nested in links, but all checked links pointed to the
+messenger channel route. None of those item-title nodes or their descendants had
+`data-id`. Thus this sample does not establish a stable listing ID or routing
+contract. No page content, identifiers, frame data or customer messages were
+logged or committed. A local private screencast was made for the passive pass;
+no chat was opened and no message was sent.

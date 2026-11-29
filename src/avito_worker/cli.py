@@ -64,6 +64,9 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("open-messenger")
     commands.add_parser("tasks")
     commands.add_parser("followups", help="Show follow-up plan metadata without message text")
+    followup_draft = commands.add_parser("followup-draft", help="Show one explicitly selected active review draft")
+    followup_draft.add_argument("--chat-id", required=True)
+    followup_draft.add_argument("--outbound-message-id", required=True)
     return p
 
 
@@ -110,6 +113,12 @@ async def execute(args: argparse.Namespace) -> None:
     try:
         if args.action == "followups":
             print(json.dumps(store.followup_plans(), ensure_ascii=False))
+            return
+        if args.action == "followup-draft":
+            result = store.followup_draft(args.chat_id, args.outbound_message_id)
+            if result is None:
+                raise ValueError("Active follow-up draft not found")
+            print(json.dumps(result, ensure_ascii=False))
             return
         if args.action in ("list-bootstrap", "list-once"):
             cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")

@@ -215,6 +215,18 @@ class Store:
         keys = ('chat_id', 'outbound_message_id', 'listing_id', 'scheduled_at_utc', 'status', 'has_draft')
         return [dict(zip(keys, row)) for row in rows]
 
+    def followup_draft(self, chat_id: str, outbound_message_id: str) -> dict[str, object] | None:
+        """Return an explicitly requested active review draft, never an approved send."""
+        row = self.db.execute(
+            "SELECT d.text,d.created_at_utc FROM followup_drafts d JOIN followup_plans p "
+            "ON p.chat_id=d.chat_id AND p.outbound_message_id=d.outbound_message_id "
+            "JOIN chats c ON c.chat_id=p.chat_id "
+            "WHERE d.chat_id=? AND d.outbound_message_id=? AND p.status='pending' "
+            "AND c.listing_id=p.listing_id AND c.last_observed_message_id=p.outbound_message_id",
+            (chat_id, outbound_message_id),
+        ).fetchone()
+        return {"text": row[0], "created_at_utc": row[1], "status": "needs_review"} if row else None
+
     def save_followup_draft(self, *, chat_id: str, outbound_message_id: str,
                             listing_id: str, now: datetime, text: str) -> bool:
         """Save a review-only draft for a due, still-pending plan, once."""
