@@ -77,6 +77,22 @@ CREATE TABLE IF NOT EXISTS followup_drafts (
     PRIMARY KEY (chat_id, outbound_message_id),
     FOREIGN KEY (chat_id, outbound_message_id) REFERENCES followup_plans(chat_id, outbound_message_id)
 );
+CREATE TABLE IF NOT EXISTS followup_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    outbound_message_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    body_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('needs_review','approved','sending','unknown','cancelled')),
+    created_at_utc TEXT NOT NULL,
+    approved_at_utc TEXT,
+    attempted_at_utc TEXT,
+    UNIQUE(chat_id,outbound_message_id),
+    FOREIGN KEY(chat_id,outbound_message_id) REFERENCES followup_drafts(chat_id,outbound_message_id)
+);
+CREATE TRIGGER IF NOT EXISTS followup_outbox_immutable_body
+BEFORE UPDATE OF body, body_sha256 ON followup_outbox
+BEGIN SELECT RAISE(ABORT, 'outbox body is immutable'); END;
 CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
 """
 
@@ -154,6 +170,10 @@ class Store:
                 self.db.execute(
                     "ALTER TABLE observed_channels ADD COLUMN incoming_unread INTEGER NOT NULL DEFAULT 0"
                 )
+            # A claimed attempt from a previous owner might have clicked send.
+            # Under the Store lock it is safe to conservatively mark it unknown.
+            self.db.execute("UPDATE followup_outbox SET status='unknown' WHERE status='sending'")
+            self.db.commit()
         except BaseException:
             self.close()
             raise

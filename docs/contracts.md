@@ -41,6 +41,13 @@ No side effects on the website are required for fixture ingestion.
 
 An agent must **not** set `sent` merely because a DOM button was clicked or because a network call returned HTTP 200.
 
+`FollowupOutbox` is currently an offline, single-use approval-state building
+block. It stages only an existing active follow-up draft, requires approval of
+the exact immutable body, and moves an interrupted `sending` state to `unknown`
+when the locked store is reopened. It has no sender, no success-confirmation
+transition, no retry and no live approval interface. A claim does not authorize
+any browser action; `guarded_send` remains blocked.
+
 ## Telegram contract (future)
 
 Transport-neutral lead event: `source=avito`, stable `chat_id`, optional `listing_id`, last-inbound ID, preview (PII-minimized), status, `observed_at`. Store an idempotency key before posting to Telegram. Never post raw browser session data or secret-bearing URLs.
