@@ -57,7 +57,7 @@ _SEND_UI_SNAPSHOT_JS = r"""(expectedAccountName) => {
   const sendPattern = /^(отправить|send)(\s+(сообщение|message))?$/i;
   const sendCandidates = buttons.filter((el) => {
     const m = buttonMeta(el);
-    return sendPattern.test([m.aria_label, m.title, m.marker, m.text].filter(Boolean).join(' ').trim());
+    return [m.aria_label, m.title, m.text].some((value) => sendPattern.test(value.trim())) || /send|отправ/i.test(m.marker);
   });
   if (composerCandidates.length === 1) composerCandidates[0].setAttribute('data-avito-worker-target', 'composer');
   if (sendCandidates.length === 1) sendCandidates[0].setAttribute('data-avito-worker-target', 'send');
@@ -215,7 +215,7 @@ async def send_one_test_message(
             raise ReconRequired("The verified composer or send button changed before use.")
         body_normalized = " ".join(body.split())
         before_count = await page.locator('[data-marker="messageText"]').evaluate_all(
-            "(nodes, text) => { const n = s => (s || '').replace(/\\\\s+/g, ' ').trim(); "
+            "(nodes, text) => { const n = s => (s || '').replace(/\\s+/g, ' ').trim(); "
             "return nodes.filter(el => n(el.innerText || el.textContent) === n(text)).length; }",
             body,
         )
