@@ -88,7 +88,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         request = build_humanizer_request(listing, conversation, plan)
         self.assertEqual(request.context, plan.context)
         self.assertEqual(request.business_rules, list(plan.business_rules))
-        self.assertEqual(request.message_type, plan.message_type)
+        self.assertEqual(request.message_type.value, plan.message_type)
         self.assertEqual(request.voice.description, "Коротко и естественно")
         self.assertEqual(request.voice.prefer[0], "Прямой ответ")
         self.assertEqual(request.voice.avoid[0], "Канцелярит")
@@ -97,6 +97,59 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("Утверждённый Sales Playbook", rendered)
         self.assertIn("coordinate_time", rendered)
         self.assertIn("только эти окна", rendered)
+
+    def test_latest_message_intent_overrides_default_stage_action(self):
+        engine = SalesEngine()
+        listing = self.listing()
+        state = SalesRuntimeContext(stage="new")
+        cases = (
+            ("Сколько стоит занятие?", "answer_price_question", "chat_reply"),
+            ("А есть бесплатное пробное занятие?", "answer_trial_question", "chat_reply"),
+            ("Когда можно начать?", "coordinate_time", "scheduling"),
+        )
+        for message, action, message_type in cases:
+            with self.subTest(message=message):
+                plan = engine.plan_reply(listing, state, latest_message=message)
+                self.assertEqual(plan.action, action)
+                self.assertEqual(plan.message_type, message_type)
+
+        request = build_chat_reply_request(
+            listing,
+            [("user", "Сколько стоит занятие?")],
+            state,
+        )
+        self.assertEqual(request.context["sales_decision"]["action"], "answer_price_question")
+
+        objection = engine.plan_reply(
+            listing,
+            SalesRuntimeContext(
+                quoted_price_rub=2200,
+                price_state="quoted",
+                stage="price_quoted",
+            ),
+            latest_message="Для меня это дороговато",
+        )
+        self.assertEqual(objection.action, "handle_price_objection")
+        self.assertEqual(objection.message_type, "objection")
+
+    def test_latest_message_opt_out_blocks_and_refusal_closes_respectfully(self):
+        engine = SalesEngine()
+        listing = self.listing()
+        blocked = engine.plan_reply(
+            listing,
+            SalesRuntimeContext(stage="discovery"),
+            latest_message="Пожалуйста, больше не пишите",
+        )
+        self.assertFalse(blocked.allowed)
+        self.assertEqual(blocked.block_reason, "client_opted_out")
+
+        refusal = engine.plan_reply(
+            listing,
+            SalesRuntimeContext(stage="discovery"),
+            latest_message="Спасибо, пока не интересно",
+        )
+        self.assertTrue(refusal.allowed)
+        self.assertEqual(refusal.action, "respect_refusal")
 
     def test_price_acceptance_is_decided_by_sales_engine(self):
         plan = SalesEngine().plan_reply(
@@ -197,10 +250,14 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         ):
             plan = SalesEngine().plan_followup(listing, state, conversation)
             self.assertFalse(plan.allowed)
-        with self.assertRaises(ValueError):
-            SalesEngine().plan_followup(
-                listing, SalesRuntimeContext(), [("user", "Нужны занятия")]
-            )
+        invalid_history = SalesEngine().plan_followup(
+            listing, SalesRuntimeContext(), [("user", "Нужны занятия")]
+        )
+        self.assertFalse(invalid_history.allowed)
+        self.assertEqual(
+            invalid_history.block_reason,
+            "followup_requires_unanswered_outbound",
+        )
 
     def test_followup_uses_same_sales_packet(self):
         listing = self.listing(follow_up_enabled=True)

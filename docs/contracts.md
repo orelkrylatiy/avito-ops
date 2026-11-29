@@ -86,11 +86,19 @@ eligibility, trial terms, verified availability, confirmed time, timezone,
 contact policy, refusal/opt-out, manual-review and follow-up checks. It does not
 generate text or access the browser.
 
+The Sales Engine also classifies a small set of high-confidence signals in the
+latest inbound message (direct price/trial/scheduling question, price objection,
+refusal or explicit opt-out) and selects the corresponding action. Unrecognized
+text falls back to the trusted stored stage. This is intentionally a narrow
+deterministic router, not an NLP classifier; the conversation is still passed to
+Humanizer for natural-language formulation.
+
 The Humanizer adapter only converts a SalesPlan and verified ordered messages
 to `CommunicationRequest`, maps the configured voice profile, and invokes
 generation. It must not contain sales decisions or independently change offer
-terms. The Worker remains responsible for verified reading, durable state,
-review, approval and delivery.
+terms. The framework's internal planner can tune response format/length, but
+the commercial action and constraints come from SalesPlan. The Worker remains
+responsible for verified reading, durable state, review, approval and delivery.
 
 Price precedence is: already quoted price -> explicit runtime override -> listing
 offer -> positive integer `facts.price_rub`. If no approved price exists, the

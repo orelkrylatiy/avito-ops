@@ -55,6 +55,7 @@ class SalesStateStoreTests(unittest.TestCase):
             self.store.save_sales_state(chat_id="unknown", listing_id="slovak", state=state)
         with self.assertRaisesRegex(ValueError, "does not match"):
             self.store.save_sales_state(chat_id="chat-1", listing_id="italian", state=state)
+        self.store.save_sales_state(chat_id="chat-1", listing_id="slovak", state=state)
         with self.assertRaisesRegex(ValueError, "different listing"):
             self.store.load_sales_state(chat_id="chat-1", listing_id="italian")
 

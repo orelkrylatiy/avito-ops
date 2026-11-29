@@ -75,8 +75,10 @@ See `docs/contracts.md` and `docs/recon-playbook.md`.
 preferences and the Markdown playbook selected by exact `playbook_id`.
 `sales_engine.py` owns `SalesRuntimeContext`, stage/action selection, price and
 trial rules, verified scheduling/contact constraints, refusal/opt-out handling,
-follow-up eligibility and the dynamic SalesPlan. This module has no Humanizer or
-browser dependency.
+follow-up eligibility and the dynamic SalesPlan. It checks a narrow set of
+high-confidence latest-message signals (price/trial/scheduling questions,
+price objections, refusal and explicit opt-out); unknown intent falls back to
+the saved stage. This module has no Humanizer or browser dependency.
 
 `store.py` persists the typed state per verified chat/listing. It invalidates
 state if the chat is ingested under another listing or its cached listing route

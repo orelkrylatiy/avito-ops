@@ -101,7 +101,7 @@ def _verified_conversation(conversation):
 
 def build_humanizer_request(listing, conversation, sales_plan):
     """Map a project-owned SalesPlan to a Humanizer CommunicationRequest."""
-    from humanizer_framework import CommunicationRequest, Message, VoiceProfile
+    from humanizer_framework import CommunicationRequest, Message, MessageType, VoiceProfile
 
     if not sales_plan.allowed:
         raise ValueError(f"sales engine blocked generation: {sales_plan.block_reason}")
@@ -119,7 +119,7 @@ def build_humanizer_request(listing, conversation, sales_plan):
     return CommunicationRequest(
         channel="avito",
         domain=listing.domain,
-        message_type=sales_plan.message_type,
+        message_type=MessageType(sales_plan.message_type),
         language=listing.language,
         profile=listing.humanizer_profile,
         conversation=messages,
@@ -130,11 +130,18 @@ def build_humanizer_request(listing, conversation, sales_plan):
 
 
 def build_chat_reply_request(listing, conversation, runtime_context=None):
-    """Convenience adapter: ask the project Sales Engine, then map its plan."""
+    """Extract the latest verified inbound text, delegate the decision, then map its plan."""
     from .sales_engine import SalesEngine
 
-    plan = SalesEngine().plan_reply(listing, runtime_context)
-    return build_humanizer_request(listing, conversation, plan)
+    history = _verified_conversation(conversation)
+    if history[-1][0] != "user":
+        raise ValueError("reply requires a latest incoming message")
+    plan = SalesEngine().plan_reply(
+        listing,
+        runtime_context,
+        latest_message=history[-1][1],
+    )
+    return build_humanizer_request(listing, history, plan)
 
 
 def build_followup_request(listing, conversation, runtime_context=None):
