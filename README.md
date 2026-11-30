@@ -177,8 +177,9 @@ systemctl --user status avito-worker.service --no-pager
 
 Stop it with `systemctl --user disable --now avito-worker.service`. The unit
 uses the same bootstrapped database and `.env.local` as the foreground script.
-It is a passive list observer; it does not read client message bodies or send
-replies/follow-ups.
+It restarts after a worker failure up to five times in ten minutes, which lets
+it reopen the configured Chrome profile after a CDP disconnect. It is a passive
+list observer; it does not read client message bodies or send replies/follow-ups.
 
 ## Manual one-shot test send (test conversation only)
 

@@ -3,12 +3,15 @@
 [Unit]
 Description=Avito passive Messenger list observer
 After=network-online.target graphical-session.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/avito-ops
 ExecStart=%h/projects/avito-ops/scripts/run-worker.sh monitor
-Restart=no
+Restart=on-failure
+RestartSec=15
 NoNewPrivileges=true
 UMask=0077
 
