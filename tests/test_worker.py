@@ -76,6 +76,19 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(len(self.store.tasks()), 1)
         self.assertEqual(self.store.tasks()[0]["status"], "needs_review")
 
+    def test_slovak_fixture_bootstrap_and_new_message_are_idempotent(self):
+        self.assertEqual(
+            self.run_reader("inbox-slovak-initial.json", bootstrap=True)["review_tasks"],
+            0,
+        )
+        first = self.run_reader("inbox-slovak-new.json")
+        self.assertEqual(first["new_messages"], 1)
+        self.assertEqual(first["review_tasks"], 1)
+        repeated = self.run_reader("inbox-slovak-new.json")
+        self.assertEqual(repeated["new_messages"], 0)
+        self.assertEqual(repeated["review_tasks"], 0)
+        self.assertEqual(len(self.store.tasks()), 1)
+
     def test_bootstrap_refuses_repeat(self):
         self.run_reader("inbox-initial.json", bootstrap=True)
         with self.assertRaises(RuntimeError):

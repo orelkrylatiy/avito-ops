@@ -1,8 +1,8 @@
 {
   "listing": {
     "id": "synthetic-slovak",
-    "name": "Словацкий язык (синтетический пример)",
-    "language": "ru",
+    "name": "Slovak tutoring (synthetic example)",
+    "language": "sk",
     "humanizer_profile": "synthetic-slovak-tutor",
     "enabled": true,
     "timezone": "Europe/Moscow",
@@ -31,9 +31,15 @@
     },
     "business_rules": [],
     "voice": {
-      "description": "Короткая естественная переписка на русском языке",
-      "prefer": ["Отвечай прямо", "Один вопрос максимум"],
-      "avoid": ["Канцелярит", "Рекламные обещания"]
+      "description": "Krátka a prirodzená konverzácia v slovenčine",
+      "prefer": [
+        "Odpovedz priamo",
+        "Najviac jedna otázka"
+      ],
+      "avoid": [
+        "Úradný jazyk",
+        "Reklamné sľuby"
+      ]
     },
     "voice_examples": [],
     "automation": {
@@ -50,7 +56,10 @@
     "stage": "discovery"
   },
   "conversation": [
-    {"role": "user", "content": "Сколько стоит и есть ли бесплатное пробное занятие?"}
+    {
+      "role": "user",
+      "content": "Je skúšobná hodina bezplatná?"
+    }
   ],
-  "mock_output": "Стоимость 1234 ₽. Первое пробное занятие бесплатное."
+  "mock_output": "Áno, skúšobná hodina je bezplatná."
 }

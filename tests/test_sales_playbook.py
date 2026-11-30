@@ -164,6 +164,9 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             ("Pre mňa je to príliš drahé", SalesRuntimeContext(
                 quoted_price_rub=1234, price_state="quoted", stage="price_quoted"
             ), "handle_price_objection", None),
+            ("Nemôžem si to dovoliť", SalesRuntimeContext(
+                quoted_price_rub=1234, price_state="quoted", stage="price_quoted"
+            ), "handle_price_objection", None),
             ("Je skúšobná hodina bezplatná?", SalesRuntimeContext(), "answer_trial_question", None),
             ("Kedy môžete začať?", SalesRuntimeContext(), "coordinate_time", None),
             ("Nemam zaujem", SalesRuntimeContext(), "respect_refusal", None),
@@ -315,8 +318,19 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["mode"], "synthetic")
         self.assertEqual(result["provider"], "mock")
-        self.assertEqual(result["text"], "Стоимость 1234 ₽. Первое пробное занятие бесплатное.")
+        self.assertEqual(
+            result["text"],
+            "Áno, skúšobná hodina je bezplatná.",
+        )
         self.assertFalse(result["sent"])
+        import json
+        fixture_data = json.loads(fixture.read_text(encoding="utf-8"))
+        request = build_chat_reply_request(
+            self.listing(language="sk"),
+            [(item["role"], item["content"]) for item in fixture_data["conversation"]],
+        )
+        self.assertEqual(request.language, "sk")
+        self.assertEqual(request.context["sales_decision"]["action"], "answer_trial_question")
 
 
 if __name__ == "__main__":

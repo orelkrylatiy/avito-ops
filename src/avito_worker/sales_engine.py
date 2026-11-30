@@ -239,7 +239,7 @@ class SalesEngine:
     )
     _SK_PRICE_OBJECTION = re.compile(
         r"(?:je\s+to\s+(?:prilis\s+)?drahe|prilis\s+vysoka\s+cena|"
-        r"nemozem\s+si\s+to\s+dovolit|mimo\s mojich\s+moznosti)",
+        r"nemozem\s+si\s+to\s+dovolit|mimo\s+mojich\s+moznosti)",
         re.IGNORECASE,
     )
     _SK_TRIAL_QUESTION = re.compile(

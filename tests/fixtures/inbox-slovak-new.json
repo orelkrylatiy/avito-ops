@@ -1,0 +1,14 @@
+{
+  "chats": [
+    {
+      "id": "synthetic-sk-chat",
+      "title": "Synthetic student",
+      "listing_id": "synthetic-sk-listing",
+      "messages": [
+        {"id": "synthetic-sk-in-1", "direction": "in", "text": "Dobrý deň, mám záujem o slovenčinu.", "at": "2026-01-01T10:00:00Z"},
+        {"id": "synthetic-sk-out-1", "direction": "out", "text": "Dobrý deň, s čím vám môžem pomôcť?", "at": "2026-01-01T10:02:00Z"},
+        {"id": "synthetic-sk-in-2", "direction": "in", "text": "Koľko stojí hodina?", "at": "2026-01-01T10:05:00Z"}
+      ]
+    }
+  ]
+}
