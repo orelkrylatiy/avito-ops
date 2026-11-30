@@ -151,6 +151,7 @@ async def execute(args: argparse.Namespace) -> None:
                 cdp_url,
                 os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
                 os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
             )
             LOGGER.info(
                 "browser_session status=%s launched_chrome=%s avito_tabs=%d",
@@ -367,6 +368,7 @@ async def execute(args: argparse.Namespace) -> None:
                 cdp_url,
                 os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
                 os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                args.expected_account_name,
             )
             LOGGER.info(
                 "browser_session status=%s launched_chrome=%s avito_tabs=%d",

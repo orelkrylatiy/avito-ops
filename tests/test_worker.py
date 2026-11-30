@@ -10,7 +10,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from avito_worker.adapters import FixtureReader, normalize_live_snapshot
-from avito_worker.browser_session import chrome_command, ensure_messenger_open
+from avito_worker.browser_session import (
+    _collapse_duplicate_messenger_pages,
+    chrome_command,
+    chrome_launch_command,
+    ensure_messenger_open,
+)
 from avito_worker.cli import parser
 from avito_worker.core import run_once
 from avito_worker.conversation_list import (
@@ -480,6 +485,31 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("--remote-debugging-address=127.0.0.1", command)
         self.assertEqual(command[-1], "https://www.avito.ru/profile/messenger")
 
+    def test_persistent_chrome_launcher_filters_worker_environment(self):
+        command, managed = chrome_launch_command(
+            "/usr/bin/google-chrome",
+            "/private/profile",
+            "Default",
+            9224,
+            systemd_run="/usr/bin/systemd-run",
+            env_executable="/usr/bin/env",
+            session_env={
+                "HOME": "/home/test",
+                "DISPLAY": ":1",
+                "AVITO_EXPECTED_ACCOUNT_NAME": "private seller",
+                "OPENAI_API_KEY": "secret",
+            },
+            unit_suffix="test",
+        )
+        self.assertTrue(managed)
+        self.assertEqual(command[0], "/usr/bin/systemd-run")
+        self.assertIn("--unit=avito-work-chrome-9224-test", command)
+        self.assertIn("HOME=/home/test", command)
+        self.assertIn("DISPLAY=:1", command)
+        self.assertNotIn("AVITO_EXPECTED_ACCOUNT_NAME=private seller", command)
+        self.assertNotIn("OPENAI_API_KEY=secret", command)
+        self.assertNotIn("https://www.avito.ru/profile/messenger", command)
+
     def test_live_cli_uses_private_expected_account_setting_by_default(self):
         with patch.dict(
             os.environ, {"AVITO_EXPECTED_ACCOUNT_NAME": "Synthetic Seller"}
@@ -538,6 +568,39 @@ class WorkerTest(unittest.TestCase):
 
 
 class BrowserSessionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_collapses_duplicate_inboxes_for_same_verified_account(self):
+        class Page:
+            url = "https://www.avito.ru/profile/messenger"
+
+            def __init__(self, visible):
+                self.visible = visible
+                self.closed = False
+
+            async def evaluate(self, expression, *_args):
+                if "document.visibilityState" in expression:
+                    return self.visible
+                return True
+
+            async def close(self):
+                self.closed = True
+
+        active = Page(True)
+        duplicate = Page(False)
+        result = await _collapse_duplicate_messenger_pages(
+            [active, duplicate], "Synthetic Seller"
+        )
+        self.assertEqual(result, [active])
+        self.assertFalse(active.closed)
+        self.assertTrue(duplicate.closed)
+
+        first = Page(True)
+        second = Page(True)
+        result = await _collapse_duplicate_messenger_pages(
+            [first, second], "Synthetic Seller"
+        )
+        self.assertEqual(result, [first])
+        self.assertTrue(second.closed)
+
     async def test_starts_profile_when_cdp_is_down_and_opens_only_inbox(self):
         try:
             from playwright.async_api import Error as PlaywrightError
@@ -551,6 +614,9 @@ class BrowserSessionTest(unittest.IsolatedAsyncioTestCase):
                 self.url = url
 
             async def wait_for_load_state(self, *_args, **_kwargs):
+                return None
+
+            async def wait_for_timeout(self, *_args, **_kwargs):
                 return None
 
         class Context:
@@ -581,7 +647,11 @@ class BrowserSessionTest(unittest.IsolatedAsyncioTestCase):
             yield playwright
 
         with tempfile.TemporaryDirectory() as profile:
-            process = type("Process", (), {"pid": 4321, "returncode": None})()
+            process = type(
+                "Process",
+                (),
+                {"pid": 4321, "returncode": None, "wait": AsyncMock(return_value=0)},
+            )()
             with (
                 patch(
                     "avito_worker.browser_session.local_cdp_playwright", fake_playwright
@@ -609,8 +679,8 @@ class BrowserSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["clicked_conversations"])
         self.assertTrue(browser.closed)
         self.assertIn("--remote-debugging-address=127.0.0.1", launch.await_args.args)
-        self.assertEqual(
-            launch.await_args.args[-1], "https://www.avito.ru/profile/messenger"
+        self.assertNotIn(
+            "https://www.avito.ru/profile/messenger", launch.await_args.args
         )
 
 

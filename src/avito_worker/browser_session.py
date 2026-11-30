@@ -25,6 +25,20 @@ _PROXY_KEYS = (
     "https_proxy",
     "all_proxy",
 )
+_CHROME_SESSION_ENV = (
+    "HOME",
+    "PATH",
+    "DISPLAY",
+    "XAUTHORITY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_CURRENT_DESKTOP",
+    "LANG",
+    "LC_ALL",
+)
 
 
 @asynccontextmanager
@@ -57,6 +71,122 @@ def chrome_command(
         "--no-default-browser-check",
         _MESSENGER_URL,
     ]
+
+
+def chrome_launch_command(
+    executable: str,
+    user_data_dir: str | Path,
+    profile_directory: str,
+    port: int,
+    *,
+    systemd_run: str | None,
+    env_executable: str | None,
+    session_env: dict[str, str] | None = None,
+    unit_suffix: str | None = None,
+) -> tuple[list[str], bool]:
+    """Build a persistent user-service launch when systemd is available.
+
+    Chrome is given only the display/session environment it needs. In
+    particular, Worker configuration and model/API secrets are not inherited.
+    Non-systemd desktops retain the direct process fallback.
+    """
+    # Let Chrome restore the owner's existing session. Passing the inbox URL
+    # on the command line can open a second Messenger tab on top of a restored
+    # one; ensure_messenger_open navigates/creates the target tab after attach.
+    chrome = chrome_command(executable, user_data_dir, profile_directory, port)[:-1]
+    if not systemd_run or not env_executable:
+        return chrome, False
+    environment = os.environ if session_env is None else session_env
+    forwarded = [f"{key}={environment[key]}" for key in _CHROME_SESSION_ENV if key in environment]
+    suffix = unit_suffix or str(os.getpid())
+    unit = f"avito-work-chrome-{port}-{suffix}"
+    return (
+        [
+            systemd_run,
+            "--user",
+            f"--unit={unit}",
+            "--collect",
+            "--property=Restart=no",
+            "--property=KillMode=process",
+            "--",
+            env_executable,
+            "-i",
+            *forwarded,
+            *chrome,
+        ],
+        True,
+    )
+
+
+async def _collapse_duplicate_messenger_pages(
+    pages: list[Any], expected_account_name: str | None
+) -> list[Any]:
+    """Close only duplicate inbox-list tabs after an exact account check."""
+    if len(pages) <= 1:
+        return pages
+    expected = " ".join((expected_account_name or "").split()).casefold()
+    if not expected or any(
+        urlparse(page.url).path.rstrip("/") != "/profile/messenger" for page in pages
+    ):
+        raise ReconRequired(
+            "More than one Avito tab is open. Leave one Messenger inbox tab for the Worker."
+        )
+    matches = []
+    for page in pages:
+        try:
+            matches.append(
+                await page.evaluate(
+                    """(expected) => {
+                      const profile = [...document.querySelectorAll('[data-marker]')]
+                        .find(el => el.getAttribute('data-marker') === 'osp-sidebar/tools/profile/name');
+                      return !!profile && (profile.innerText || '').replace(/\\s+/g, ' ')
+                        .trim().toLocaleLowerCase() === expected;
+                    }""",
+                    expected,
+                )
+            )
+        except Exception:
+            matches.append(False)
+    if not all(matches):
+        raise HumanRequired(
+            "Duplicate Messenger tabs do not all match the configured seller account."
+        )
+    signatures = []
+    for page in pages:
+        try:
+            signatures.append(
+                await page.evaluate(
+                    """() => JSON.stringify([...document.querySelectorAll('[data-marker^="channels-filters/option("]')]
+                      .filter(el => el.getClientRects().length)
+                      .map(el => {
+                        const input = el.querySelector('input[type="checkbox"], input[type="radio"]');
+                        return [(el.innerText || '').replace(/\\s+/g, ' ').trim(),
+                          !!input?.checked, el.getAttribute('aria-pressed'),
+                          el.getAttribute('aria-selected'), el.getAttribute('aria-checked')];
+                      }).sort((a, b) => a[0].localeCompare(b[0])))"""
+                )
+            )
+        except Exception:
+            signatures.append(None)
+    if not signatures[0] or len(set(signatures)) != 1:
+        raise ReconRequired(
+            "Duplicate Messenger tabs have different or unverified filter states."
+        )
+    try:
+        active = [
+            page
+            for page in pages
+            if await page.evaluate("document.visibilityState === 'visible'")
+        ]
+    except Exception:
+        active = []
+    # Some desktop sessions report multiple CDP tabs as visible/focused. If
+    # that happens, preserve the first restored list tab deterministically.
+    keep = active[0] if len(active) == 1 else pages[0]
+    for page in pages:
+        if page is not keep:
+            await page.close()
+    return [keep]
 
 
 def _profile_path(user_data_dir: str | None) -> Path:
@@ -182,11 +312,13 @@ async def ensure_messenger_open(
     cdp_url: str,
     user_data_dir: str | None,
     profile_directory: str = "Default",
+    expected_account_name: str | None = None,
 ) -> dict[str, object]:
     """Reuse the Work Chrome or launch it, then open only the Messenger inbox.
 
-    The function never clicks a conversation, sends text, logs in, or closes
-    another tab. An ambiguous Chrome/profile state stops for manual handling.
+    The function never clicks a conversation, sends text or logs in. It may
+    close duplicate Messenger-list tabs only after all match the expected
+    account and expose the same filter state. Other ambiguous states stop.
     """
     endpoint = cdp_endpoint(cdp_url)
     parsed = urlparse(endpoint)
@@ -207,8 +339,13 @@ async def ensure_messenger_open(
                     "The Work Chrome profile is already running but CDP is unavailable; "
                     "restart it with the configured Work launcher."
                 ) from None
-            command = chrome_command(
-                _chrome_executable(), profile, profile_directory, port
+            command, systemd_managed = chrome_launch_command(
+                _chrome_executable(),
+                profile,
+                profile_directory,
+                port,
+                systemd_run=shutil.which("systemd-run"),
+                env_executable=shutil.which("env"),
             )
             try:
                 process = await asyncio.create_subprocess_exec(
@@ -223,9 +360,20 @@ async def ensure_messenger_open(
                     "Chrome could not be started with the configured profile."
                 ) from None
             launched = True
+            if systemd_managed:
+                try:
+                    launch_status = await asyncio.wait_for(process.wait(), timeout=10)
+                except asyncio.TimeoutError:
+                    raise ReconRequired(
+                        "The user systemd launcher did not finish starting Chrome."
+                    ) from None
+                if launch_status != 0:
+                    raise ReconRequired(
+                        "The user systemd launcher could not start persistent Chrome."
+                    )
             browser = None
             for _ in range(40):
-                if process.returncode is not None:
+                if not systemd_managed and process.returncode is not None:
                     raise ReconRequired(
                         "Chrome exited before its local CDP endpoint became ready."
                     ) from None
@@ -253,10 +401,9 @@ async def ensure_messenger_open(
                 for page in pages
                 if urlparse(page.url).hostname in {"avito.ru", "www.avito.ru"}
             ]
-            if len(avito_pages) > 1:
-                raise ReconRequired(
-                    "More than one Avito tab is open. Leave one tab for the Messenger Worker."
-                )
+            avito_pages = await _collapse_duplicate_messenger_pages(
+                avito_pages, expected_account_name
+            )
             if avito_pages:
                 page = avito_pages[0]
             elif browser.contexts:
@@ -286,6 +433,20 @@ async def ensure_messenger_open(
             if final.path.rstrip("/") != "/profile/messenger":
                 raise ReconRequired(
                     "Avito did not open the expected Messenger inbox page."
+                )
+            await page.wait_for_timeout(500)
+            avito_pages = [
+                candidate
+                for context in browser.contexts
+                for candidate in context.pages
+                if urlparse(candidate.url).hostname in {"avito.ru", "www.avito.ru"}
+            ]
+            avito_pages = await _collapse_duplicate_messenger_pages(
+                avito_pages, expected_account_name
+            )
+            if len(avito_pages) != 1:
+                raise ReconRequired(
+                    "Chrome did not settle on exactly one Avito Messenger tab."
                 )
             return {
                 "status": "messenger_open",

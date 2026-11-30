@@ -11,9 +11,10 @@ worker:
   per-message lead events.
 - `route-scan` and `list-watch --route-dialogs` open a bounded set of dialogs
   to inspect the displayed ad title. Opening a dialog may mark it read.
-- `./scripts/run-worker.sh` starts adaptive `list-watch` **with**
-  `--route-dialogs`; it can therefore open up to 25 unmapped/stale dialogs in a
-  scan. It is not the passive-only mode.
+- `./scripts/run-worker.sh` starts or reuses the configured Chrome, then runs
+  adaptive passive `list-watch`. It does not open conversations. The explicit
+  `./scripts/run-worker.sh routes` mode opts into title routing and may open up
+  to 25 unmapped/stale dialogs per scan.
 - `CDPReader.read_chats()` still fails closed on the current non-empty inbox.
   No live AI drafts, Telegram notifications, follow-ups or automatic replies
   are connected.
@@ -105,15 +106,16 @@ permissions. Do not rely on Git to move them, and do not bundle browser
 credentials or the Chrome profile with persona files.
 
 The list commands require the configured Chrome process and CDP endpoint to be
-available; they do not start Chrome. `open-messenger` can start Chrome with
-the configured profile if it is stopped. The older `once`/`bootstrap`/`watch`
+available; `./scripts/run-worker.sh` calls `open-messenger` first and starts
+Chrome with the configured profile if it is stopped. The older `once`/`bootstrap`/`watch`
 message-reader commands also prepare the browser session, but live ingestion
 remains blocked and must not be used as a production service.
 
 ## Safe list-only smoke test
 
 1. Install the project and optional browser dependency.
-2. Start Chrome with the dedicated profile and loopback CDP port.
+2. Run `open-messenger` or `./scripts/run-worker.sh` to start/reuse Chrome with
+   the dedicated profile and loopback CDP port.
 3. Log in to Avito manually and confirm the visible seller account.
 4. Load `.env.local` into the shell.
 5. Probe CDP and the configured profile.
@@ -141,11 +143,11 @@ message IDs.
 - `once` / `bootstrap` / `watch`: message-reader commands; the current live
   reader blocks on the non-empty inbox and these are not production-ready.
 
-Templates in `deploy/systemd/` are **not enabled**. The current service runs
-`list-once`, requires the visible-list ledger to be bootstrapped manually, and
-does not start Chrome or open dialogs. It is not a service for reading messages
-or sending replies. Do not enable a timer for production message processing
-until G2 is accepted and a separate deployment test has passed.
+The `deploy/systemd/avito-worker.service` template is not enabled by Git. It
+runs the passive foreground monitor, which starts/reuses Chrome and requires a
+bootstrapped visible-list ledger. It does not read client messages or send
+replies. Do not enable a timer for production message processing until G2 is
+accepted and a separate deployment test has passed.
 
 ## Security and recovery
 
@@ -168,8 +170,15 @@ HTML, message bodies or browser payloads into debug bundles.
 
 The local user units `avito-observer.service` and
 `avito-observer.timer` were disabled on 2026-11-29 at the owner's request for
-foreground execution. The foreground script is
-`./scripts/run-worker.sh`; it starts adaptive list observation with bounded
-title routing and may open dialogs. The user-specific environment, browser
-profile and SQLite database are outside Git. This note describes the last
-recorded workstation setup, not a verified VPS deployment.
+foreground execution. The user-specific environment, browser profile and
+SQLite database are outside Git. This note describes the previous workstation
+setup, not a verified VPS deployment.
+
+## Persistent passive monitor
+
+`deploy/systemd/avito-worker.service` is the current user-service template. It
+starts `scripts/run-worker.sh monitor`, which starts or reuses the configured
+Work Chrome and then runs passive list monitoring. Chrome is started as a
+transient user service when needed, with only display/session variables passed
+to the Chrome process. The persistent monitor is opt-in; enabling it does not
+enable message ingestion, AI replies or follow-ups.

@@ -1,12 +1,16 @@
-# TEMPLATE ONLY: intentionally not enabled. This polls visible list metadata only.
+# User service template for the passive foreground monitor.
+# It reads .env.local through scripts/run-worker.sh and never sends messages.
 [Unit]
-Description=Avito Ops read-only visible conversation-list scan
-After=network-online.target
+Description=Avito passive Messenger list observer
+After=network-online.target graphical-session.target
 
 [Service]
-Type=oneshot
+Type=simple
 WorkingDirectory=%h/projects/avito-ops
-EnvironmentFile=-%h/projects/avito-ops/.env.local
-ExecStart=%h/projects/avito-ops/.venv/bin/avito-worker --db %h/.local/share/avito-worker/worker.sqlite3 list-once
+ExecStart=%h/projects/avito-ops/scripts/run-worker.sh monitor
+Restart=no
 NoNewPrivileges=true
+UMask=0077
 
+[Install]
+WantedBy=default.target
