@@ -154,6 +154,31 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertTrue(refusal.allowed)
         self.assertEqual(refusal.action, "respect_refusal")
 
+    def test_slovak_buyer_intents_cover_accented_and_unaccented_text(self):
+        engine = SalesEngine()
+        listing = self.listing(language="sk")
+        cases = (
+            ("Prosím, nepíšte mi.", SalesRuntimeContext(), "blocked", "client_opted_out"),
+            ("Už nemám záujem", SalesRuntimeContext(), "respect_refusal", None),
+            ("Koľko stojí hodina?", SalesRuntimeContext(), "answer_price_question", None),
+            ("Pre mňa je to príliš drahé", SalesRuntimeContext(
+                quoted_price_rub=1234, price_state="quoted", stage="price_quoted"
+            ), "handle_price_objection", None),
+            ("Je skúšobná hodina bezplatná?", SalesRuntimeContext(), "answer_trial_question", None),
+            ("Kedy môžete začať?", SalesRuntimeContext(), "coordinate_time", None),
+            ("Nemam zaujem", SalesRuntimeContext(), "respect_refusal", None),
+            ("Kolko stoji lekcia?", SalesRuntimeContext(), "answer_price_question", None),
+        )
+        for message, state, expected, reason in cases:
+            with self.subTest(message=message):
+                plan = engine.plan_reply(listing, state, latest_message=message)
+                if expected == "blocked":
+                    self.assertFalse(plan.allowed)
+                    self.assertEqual(plan.block_reason, reason)
+                else:
+                    self.assertTrue(plan.allowed)
+                    self.assertEqual(plan.action, expected)
+
     def test_price_acceptance_is_decided_by_sales_engine(self):
         plan = SalesEngine().plan_reply(
             self.listing(),

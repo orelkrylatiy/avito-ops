@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 import re
+import unicodedata
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -217,6 +218,42 @@ class SalesEngine:
         re.IGNORECASE,
     )
 
+    # Slovak patterns are evaluated on text with diacritics removed. Keep these
+    # deliberately conservative: an unknown phrase must not become a guessed
+    # opt-out, price, trial, or availability fact.
+    _SK_OPT_OUT = re.compile(
+        r"(?:nepiste\s+mi|uz\s+mi\s+nepiste|viac\s+mi\s+nepiste|"
+        r"nekontaktujte\s+ma|nevolajte\s+mi|neposielajte\s+mi|"
+        r"nechcem\s+byt\s+kontaktovan[yae])",
+        re.IGNORECASE,
+    )
+    _SK_REFUSAL = re.compile(
+        r"(?:nemam\s+zaujem|nezaujima\s+ma|nechcem\s+pokracovat|"
+        r"nebudem\s+pokracovat|dakujem[, ]+(?:nemam\s+zaujem|nie))",
+        re.IGNORECASE,
+    )
+    _SK_PRICE_QUESTION = re.compile(
+        r"(?:kolko\s+(?:stoji|by\s+to\s+stalo)|aka\s+je\s+cena|"
+        r"cena\s+(?:hodiny|lekcie|kurzu)|kolko\s+za\s+(?:hodinu|lekciu))",
+        re.IGNORECASE,
+    )
+    _SK_PRICE_OBJECTION = re.compile(
+        r"(?:je\s+to\s+(?:prilis\s+)?drahe|prilis\s+vysoka\s+cena|"
+        r"nemozem\s+si\s+to\s+dovolit|mimo\s mojich\s+moznosti)",
+        re.IGNORECASE,
+    )
+    _SK_TRIAL_QUESTION = re.compile(
+        r"(?:skusobn\w*\s+hodin\w*|prva\s+hodina|"
+        r"bezplatn\w*\s+(?:skusobn\w*\s+)?hodin\w*)",
+        re.IGNORECASE,
+    )
+    _SK_SCHEDULING_QUESTION = re.compile(
+        r"(?:kedy\s+(?:mozem|mozeme|mozete|mate)|ake\s+(?:dni|terminy|casy)|"
+        r"volne\s+(?:terminy|miesta|hodiny)|dnes|zajtra|"
+        r"v\s+(?:pondelok|utorok|stredu|stvrtok|piatok|sobotu|nedelu))",
+        re.IGNORECASE,
+    )
+
     # These are stable machine action IDs, not sales copy or prompt instructions.
     # Detailed selling strategy is loaded from the private shared playbook/persona.
     _STAGE_ACTIONS = {
@@ -278,17 +315,21 @@ class SalesEngine:
     def _detect_buyer_intent(cls, text: str) -> str:
         if not text:
             return "unknown"
-        if cls._OPT_OUT.search(text):
+        normalized = "".join(
+            char for char in unicodedata.normalize("NFKD", text)
+            if not unicodedata.combining(char)
+        )
+        if cls._OPT_OUT.search(text) or cls._SK_OPT_OUT.search(normalized):
             return "opt_out"
-        if cls._REFUSAL.search(text):
+        if cls._REFUSAL.search(text) or cls._SK_REFUSAL.search(normalized):
             return "refusal"
-        if cls._PRICE_OBJECTION.search(text):
+        if cls._PRICE_OBJECTION.search(text) or cls._SK_PRICE_OBJECTION.search(normalized):
             return "price_objection"
-        if cls._PRICE_QUESTION.search(text):
+        if cls._PRICE_QUESTION.search(text) or cls._SK_PRICE_QUESTION.search(normalized):
             return "price_question"
-        if cls._TRIAL_QUESTION.search(text):
+        if cls._TRIAL_QUESTION.search(text) or cls._SK_TRIAL_QUESTION.search(normalized):
             return "trial_question"
-        if cls._SCHEDULING_QUESTION.search(text):
+        if cls._SCHEDULING_QUESTION.search(text) or cls._SK_SCHEDULING_QUESTION.search(normalized):
             return "scheduling_question"
         return "unknown"
 
