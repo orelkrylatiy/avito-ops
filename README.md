@@ -109,7 +109,7 @@ browser. The production live reader still refuses incomplete conversation data.
 | `open-messenger` | Reuse/start the configured Work Chrome and open the inbox page |
 | `list-bootstrap` | Seed IDs from currently visible rows; creates no message tasks |
 | `list-once` | Record visible rows and report previously unseen stable channel IDs |
-| `list-watch --adaptive` | Foreground list observer with an adaptive interval and passive socket metadata logging; no replies |
+| `list-watch --interval 60` | Foreground list observer with a one-minute interval and passive socket metadata logging; no replies |
 | `route-scan --limit 25` | Open unmapped or stale dialogs, read only the displayed ad title, and persist a unique title/alias route; opening may mark a chat read |
 | `listing-routes` | Show disabled, ambiguous and unresolved title routes for manual review; prints channel IDs and ad titles only |
 | `chat-synthetic --fixture FILE` | Build and validate a synthetic reply request with MockProvider only; never sends |
@@ -125,11 +125,11 @@ answer clients; socket logs are diagnostic only. Use `./scripts/run-worker.sh ro
 only when you explicitly want bounded ad-title routing, which opens up to 25
 unmapped/stale dialogs per poll and may mark them read. `./scripts/run-worker.sh full`
 fails because full messaging is not ready. Stop with Ctrl+C. Do not run another
-worker against the same browser profile or database. The adaptive mode schedules scan starts
-7–10 minutes apart, or one minute apart for five minutes after a new unread
-activity signal. This is polling cadence only, not a follow-up timer: signals
-may be platform events, the live last-outbound time is unverified, and the burst
-window is reset on process restart. Slow scans can take longer than one minute.
+worker against the same browser profile or database. The launch script polls at
+one-minute intervals by default (`AVITO_POLL_INTERVAL_SECONDS` can override it,
+but must be at least 60 seconds). This is list polling only, not a follow-up
+timer: unread signals may be platform events, and the live last-outbound time is
+unverified. A slow sweep may take longer than one minute.
 
 ## Sales Engine + Humanizer boundary (offline-only)
 

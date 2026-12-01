@@ -28,7 +28,8 @@ fi
 db_path="${AVITO_DB_PATH:-.avito-local/worker.sqlite3}"
 printf '%s\n' 'Starting or reusing the configured Work Chrome on the Messenger inbox.' >&2
 .venv/bin/avito-worker --db "$db_path" open-messenger
-worker=(.venv/bin/avito-worker --db "$db_path" list-watch --adaptive)
+poll_interval="${AVITO_POLL_INTERVAL_SECONDS:-60}"
+worker=(.venv/bin/avito-worker --db "$db_path" list-watch --interval "$poll_interval")
 if [[ "$mode" == "routes" ]]; then
   printf '%s\n' 'Starting list monitoring with bounded ad-title routing. It will open up to 25 unmapped or stale dialogs per poll, which may mark them read. No messages will be sent. Press Ctrl+C to stop.' >&2
   worker+=(--route-dialogs)

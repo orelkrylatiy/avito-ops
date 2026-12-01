@@ -135,7 +135,7 @@ node --test harness/*.test.mjs
 `.env.local`):
 
 ```bash
-avito-worker --db "$AVITO_DB_PATH" list-watch --adaptive --no-socket-diagnostics
+avito-worker --db "$AVITO_DB_PATH" list-watch --interval 60 --no-socket-diagnostics
 ```
 
 `./scripts/run-worker.sh` сам вызывает `open-messenger` перед запуском. Он

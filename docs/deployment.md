@@ -12,7 +12,7 @@ worker:
 - `route-scan` and `list-watch --route-dialogs` open a bounded set of dialogs
   to inspect the displayed ad title. Opening a dialog may mark it read.
 - `./scripts/run-worker.sh` starts or reuses the configured Chrome, then runs
-  adaptive passive `list-watch`. It does not open conversations. The explicit
+  one-minute passive `list-watch`. It does not open conversations. The explicit
   `./scripts/run-worker.sh routes` mode opts into title routing and may open up
   to 25 unmapped/stale dialogs per scan.
 - `CDPReader.read_chats()` still fails closed on the current non-empty inbox.
@@ -121,7 +121,7 @@ remains blocked and must not be used as a production service.
 5. Probe CDP and the configured profile.
 6. Run `list-bootstrap` once against the intended database; this seeds the
    currently visible channel ledger and creates no message tasks.
-7. For passive monitoring, run `list-watch --adaptive --no-socket-diagnostics`.
+7. For passive monitoring, run `list-watch --interval 60 --no-socket-diagnostics`.
    This does not open conversation rows.
 8. Use `route-scan` or `list-watch --route-dialogs` only when explicitly
    willing to open the selected dialogs and accept the possible read-state
@@ -138,7 +138,7 @@ message IDs.
 - `probe-cdp`: connectivity/account-profile preflight only.
 - `list-bootstrap`: seed visible channel metadata; no message history.
 - `list-once`: one visible-list scan.
-- `list-watch`: foreground visible-list polling; adaptive cadence is optional.
+- `list-watch`: foreground visible-list polling; the launch script uses a one-minute interval.
 - `route-scan`: explicitly open a bounded set of dialogs and read ad titles.
 - `once` / `bootstrap` / `watch`: message-reader commands; the current live
   reader blocks on the non-empty inbox and these are not production-ready.
