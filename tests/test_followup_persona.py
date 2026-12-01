@@ -5,19 +5,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 from avito_worker.humanizer import build_followup_request
+from avito_worker.guards import OperationBlocked
 from avito_worker.listing_config import load_listings
 
 
 class FollowupPersonaTests(unittest.TestCase):
-    def test_russian_draft_gets_one_slovak_only_regeneration(self):
+    def test_slovak_draft_gets_one_russian_only_regeneration(self):
         from avito_worker.humanizer import generate_chat_reply
         from avito_worker.listing_config import Listing
 
         listing = Listing(
-            "1", "Slovak", "sk", "slovak-tutor", True, "Europe/Bratislava",
+            "1", "Slovak", "ru", "slovak-tutor", True, "Europe/Bratislava",
         )
-        outputs = iter(("Здравствуйте, опишите фотографию.",
-                        "Môžete mi, prosím, opísať, čo je na obrázku?"))
+        outputs = iter(("Aký je váš cieľ pri učení slovenčiny?",
+                        "Пожалуйста, расскажите, что именно хотите изучать."))
         prompts = []
 
         class Result(str):
@@ -38,44 +39,41 @@ class FollowupPersonaTests(unittest.TestCase):
                 provider=object(),
             )
 
-        self.assertEqual(result, "Môžete mi, prosím, opísať, čo je na obrázku?")
+        self.assertEqual(result, "Пожалуйста, расскажите, что именно хотите изучать.")
         self.assertEqual(len(prompts), 2)
-        self.assertTrue(any("Предыдущий вариант был отклонён" in rule for rule in prompts[1]))
+        self.assertTrue(any("Предыдущий вариант не прошёл проверку языка" in rule for rule in prompts[1]))
 
-    def test_persistent_russian_draft_uses_goal_fallback_without_repeating_telegram(self):
+    def test_second_non_russian_draft_fails_closed(self):
         from avito_worker.humanizer import generate_chat_reply
         from avito_worker.listing_config import Listing
 
         listing = Listing(
-            "1", "Slovak", "sk", "slovak-tutor", True, "Europe/Bratislava",
+            "1", "Slovak", "ru", "slovak-tutor", True, "Europe/Bratislava",
         )
 
         class Result(str):
             valid = True
+
+        outputs = iter(("Aký je váš cieľ pri učení slovenčiny?",
+                        "Aký je váš cieľ pri učení slovenčiny?"))
 
         class FakeFramework:
             def __init__(self, **_kwargs):
                 pass
 
             def generate(self, _request):
-                return Result("Здравствуйте, расскажите о цели.")
+                return Result(next(outputs))
 
         with patch("humanizer_framework.CommunicationFramework", FakeFramework):
-            result = generate_chat_reply(
-                listing,
-                [("assistant", "Pošlite mi svoj Telegram username."),
-                 ("user", "Ahoj")],
-                provider=object(),
-            )
+            with self.assertRaises(OperationBlocked):
+                generate_chat_reply(listing, [("user", "Ahoj")], provider=object())
 
-        self.assertEqual(result, "Aký je váš cieľ pri učení slovenčiny?")
-
-    def test_persistent_russian_price_draft_falls_back_to_configured_repeat_price(self):
+    def test_price_reply_retries_in_russian_instead_of_using_language_fallback(self):
         from avito_worker.humanizer import generate_chat_reply
         from avito_worker.listing_config import Listing, Offer
 
         listing = Listing(
-            "1", "Slovak", "sk", "slovak-tutor", True, "Europe/Bratislava",
+            "1", "Slovak", "ru", "slovak-tutor", True, "Europe/Bratislava",
             offer=Offer(price_rub=987, price_unit="lekciu", price_policy="on_request"),
         )
 
@@ -86,8 +84,11 @@ class FollowupPersonaTests(unittest.TestCase):
             def __init__(self, **_kwargs):
                 pass
 
+            outputs = iter(("Cena za slovenčinu je 987 ₽ za lekciu.",
+                            "Стоимость занятия — 987 ₽. Расскажите, сколько уроков рассматриваете?"))
+
             def generate(self, _request):
-                return Result("Цена зависит от цели и количества занятий.")
+                return Result(next(self.outputs))
 
         with patch("humanizer_framework.CommunicationFramework", FakeFramework):
             result = generate_chat_reply(
@@ -97,7 +98,7 @@ class FollowupPersonaTests(unittest.TestCase):
                 provider=object(),
             )
 
-        self.assertEqual(result, "Cena za slovenčinu je 987 ₽ za lekciu.")
+        self.assertEqual(result, "Стоимость занятия — 987 ₽. Расскажите, сколько уроков рассматриваете?")
 
     def test_system_events_are_excluded_from_both_contexts(self):
         from humanizer_framework import CommunicationFramework
@@ -137,14 +138,14 @@ class FollowupPersonaTests(unittest.TestCase):
         result = run_followup_synthetic(Path(__file__).parent / 'fixtures' / 'followup-synthetic.json')
         self.assertEqual(result['status'], 'ok')
         self.assertFalse(result['sent'])
-        self.assertIn('slovenčine', result['text'])
+        self.assertIn('занятиях', result['text'])
 
     def test_synthetic_provider_explicitly_preserves_network_configuration(self):
         from unittest.mock import patch
         from humanizer_framework import MockProvider
         from avito_worker.humanizer import run_followup_synthetic
         fixture = Path(__file__).parent / 'fixtures' / 'followup-synthetic.json'
-        provider = MockProvider('Dobrý deň, rada nadviažem na našu konverzáciu.')
+        provider = MockProvider('Здравствуйте! Хотела бы продолжить наш разговор.')
         with patch('humanizer_framework.OpenCodeCLIProvider', return_value=provider) as factory:
             result = run_followup_synthetic(fixture, model='openai/test-model', use_existing_proxy=True)
         self.assertEqual(result['status'], 'ok')

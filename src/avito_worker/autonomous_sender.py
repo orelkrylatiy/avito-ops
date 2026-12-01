@@ -1,4 +1,4 @@
-"""One-click, durable sender for the owner's explicitly enabled Slovak route."""
+"""One-click, durable sender for explicitly enabled Russian-language routes."""
 
 from __future__ import annotations
 
@@ -111,18 +111,20 @@ _FOLLOWUP_CLOSURE = re.compile(
 )
 
 
-def validate_generated_body(body: str, *, kind: str) -> None:
+def validate_generated_body(body: str, *, kind: str, language: str = "ru") -> None:
     """Fail closed on wrong-language, multi-CTA, or non-sales follow-up copy."""
     if not isinstance(body, str) or not body.strip() or len(body) > 2000:
         raise OperationBlocked("Generated message must contain 1..2000 characters.")
-    if any("\u0400" <= char <= "\u052f" for char in body):
-        raise OperationBlocked("The configured Slovak route cannot send Cyrillic text.")
+    letters = [char for char in body if char.isalpha()]
+    cyrillic = [char for char in letters if "\u0400" <= char <= "\u052f"]
+    if language != "ru":
+        raise OperationBlocked("Autonomous messages require Russian (language=ru).")
+    if len(cyrillic) < 3 or len(cyrillic) / max(len(letters), 1) < 0.6:
+        raise OperationBlocked("Generated text does not pass the Russian-language check.")
+    if _SLOVAK_MARKER.search(body) or _CZECH_MARKER.search(body):
+        raise OperationBlocked("Generated text contains a Slovak or Czech language marker.")
     if kind == "followup" and _FOLLOWUP_CLOSURE.search(body):
         raise OperationBlocked("A follow-up must continue the sales conversation, not close it.")
-    if _CZECH_MARKER.search(body):
-        raise OperationBlocked("Generated text contains a Czech-specific character.")
-    if not _SLOVAK_MARKER.search(body):
-        raise OperationBlocked("Generated text lacks a Slovak-specific language marker.")
     if body.count("?") > 1:
         raise OperationBlocked("Generated message contains more than one question.")
     if _SCHEDULE_CTA.search(body) and _CONTACT_CTA.search(body):
@@ -132,7 +134,7 @@ def validate_generated_body(body: str, *, kind: str) -> None:
 async def send_autonomous_message(
     *, page, store: Store, chat, source_message_id: str,
     source_direction: str, kind: str, body: str,
-    expected_account_name: str,
+    expected_account_name: str, language: str = "ru",
 ) -> dict[str, str]:
     """Send one authorized message; every clicked attempt is single-use."""
     expected_direction = "in" if kind == "reply" else "out" if kind == "followup" else ""
@@ -140,7 +142,7 @@ async def send_autonomous_message(
         raise OperationBlocked("The send candidate does not match its verified source direction.")
     if kind not in {"reply", "followup"}:
         raise OperationBlocked("Unsupported autonomous message kind.")
-    validate_generated_body(body, kind=kind)
+    validate_generated_body(body, kind=kind, language=language)
     if _USERNAME_OR_TELEGRAM_LINK.search(body):
         raise OperationBlocked("Outgoing text may not disclose or repeat a username or Telegram profile link.")
     if not chat.messages or chat.messages[-1].message_id != source_message_id:

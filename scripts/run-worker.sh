@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Foreground list monitor or explicitly authorized Slovak autonomous worker.
+# Foreground list monitor or explicitly authorized Russian-language worker.
 set -euo pipefail
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
@@ -41,7 +41,7 @@ if [[ ! "$poll_interval" =~ ^[0-9]+$ || "$poll_interval" -lt 60 ]]; then
   exit 2
 fi
 if [[ "$mode" == "full" ]]; then
-  printf '%s\n' 'Starting autonomous Slovak replies and one-shot follow-ups for exact enabled routes within the first 50 inbox dialogs. Opened chats may be marked read. Unknown send outcomes are never retried. Press Ctrl+C to stop.' >&2
+  printf '%s\n' 'Starting Russian-language replies and one-shot follow-ups for exact enabled routes within the first 50 inbox dialogs. Opened chats may be marked read. Unknown send outcomes are never retried. Press Ctrl+C to stop.' >&2
   worker=(.venv/bin/avito-worker --db "$db_path" autonomous \
     --cdp "$AVITO_CDP_URL" \
     --expected-account-name "$AVITO_EXPECTED_ACCOUNT_NAME" \

@@ -43,7 +43,7 @@ No side effects on the website are required for fixture ingestion.
 
 ## Draft and outbound lifecycle
 
-Review-only drafts use `needs_review` and never send. For explicitly enabled Slovak routes, the owner has selected autonomous sending without per-message approval. The production outbox reserves one immutable body per source message, changes to `sending` before a single UI click, then requires fresh visible evidence with a stable outgoing message ID to mark `sent`. Any uncertainty after click becomes `unknown` and is never retried. Follow-up policy allows at most one attempt per conversation.
+Review-only drafts use `needs_review` and never send. Autonomous replies require an explicitly enabled route whose persona has `language=ru`; this is the output language even when the advertised subject is Slovak. Humanizer output is checked for Russian, retried once with a Russian-only instruction, and blocked if the retry still fails. The sender repeats the language check before reserving a single-use attempt. The production outbox reserves one immutable body per source message, changes to `sending` before a single UI click, then requires fresh visible evidence with a stable outgoing message ID to mark `sent`. Any uncertainty after click becomes `unknown` and is never retried. Follow-up policy allows at most one attempt per conversation.
 
 An agent must **not** set `sent` merely because a DOM button was clicked or because a network call returned HTTP 200.
 
@@ -138,7 +138,8 @@ repository-playbook lookup has been removed. New configuration must use
 schema_version 2 and private persona files.
 
 The listing/persona language field is the language of outgoing chat text, not
-the language being taught. The current enabled persona sends Slovak replies.
+the language being taught. Customer-facing replies and follow-ups for this
+deployment are Russian-only (`language=ru`).
 
 `sales_engine.py` is the project-owned business layer. It receives a typed
 `SalesRuntimeContext` maintained by trusted application logic and returns a

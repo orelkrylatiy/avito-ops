@@ -19,7 +19,7 @@ Dedicated Chrome profile (owner-authenticated; CDP on loopback)
        +--> passive list observer
        |       stable channel IDs + preview/read metadata
        |
-       +--> Slovak routed reader (implemented; multi-dialog run not verified)
+       +--> title-routed conversation reader (implemented; may mark dialogs read)
                opens exact enabled listing routes; may mark dialogs read
                reads at most 50 recent message objects from rendered React state
                checks stable message ID, owner participant, direction and epoch time
@@ -39,10 +39,10 @@ reader passed 17 of 17 enabled Slovak dialogs in a read-only scan after image
 events were represented as uninspected attachment metadata. Other unsupported
 event types still fail closed. On 2026-12-01 the sender confirmed historical live replies
 and follow-ups through fresh visible outgoing IDs. A script audit found mostly
-Cyrillic output under `sk`. Xvfb isolation and read-only parsing are
-live-verified. The owner has explicitly selected autonomous sending without
-per-message approval on the enabled Slovak route. The local service is active;
-its first post-fix cycle had no eligible sends. VPS behavior is unverified.
+Cyrillic output under the earlier `sk` setting prompted a correction: the persona
+language now controls output language and must be `ru` for autonomous sends.
+Generated text and the sender both enforce Russian; a second invalid generation
+fails closed. The separate VPS deployment is being checked independently.
 
 ## Component boundaries
 

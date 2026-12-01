@@ -2,7 +2,7 @@
   "listing": {
     "id": "synthetic-slovak",
     "name": "Slovak tutoring (synthetic example)",
-    "language": "sk",
+    "language": "ru",
     "humanizer_profile": "synthetic-slovak-tutor",
     "enabled": true,
     "timezone": "Europe/Moscow",
@@ -61,5 +61,5 @@
       "content": "Je skúšobná hodina bezplatná?"
     }
   ],
-  "mock_output": "Áno, skúšobná hodina je bezplatná."
+  "mock_output": "Да, пробное занятие бесплатное."
 }

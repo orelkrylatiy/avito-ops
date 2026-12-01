@@ -104,6 +104,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIs(request.ask_question_override, True)
         self.assertEqual(request.context, plan.context)
         self.assertEqual(request.business_rules, list(plan.business_rules))
+        self.assertIn("Всегда отвечай клиенту на русском языке", "\n".join(request.business_rules))
         self.assertEqual(request.message_type.value, plan.message_type)
         self.assertEqual(request.voice.description, "Коротко и естественно")
         self.assertEqual(request.voice.prefer[0], "Прямой ответ")
@@ -399,7 +400,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(result["provider"], "mock")
         self.assertEqual(
             result["text"],
-            "Áno, skúšobná hodina je bezplatná.",
+            "Да, пробное занятие бесплатное.",
         )
         self.assertFalse(result["sent"])
         import json

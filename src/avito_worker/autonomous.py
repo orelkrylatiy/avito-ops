@@ -1,4 +1,4 @@
-"""Deterministic orchestration for the explicitly enabled Slovak account."""
+"""Deterministic orchestration for explicitly enabled Russian-language routes."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def make_chat_handler(
         counts["chats_seen"] += 1
         if (
             listing is None or listing.id != chat.listing_id or not listing.enabled
-            or listing.language != "sk"
+            or listing.language != "ru"
         ):
             counts["skipped"] += 1
             return

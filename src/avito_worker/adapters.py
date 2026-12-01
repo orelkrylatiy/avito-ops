@@ -669,10 +669,10 @@ class LiveCDPReader:
         if len(matches) != 1:
             return None
         listing = matches[0]
-        return listing if listing.enabled and listing.language == "sk" else None
+        return listing if listing.enabled else None
 
     async def _read_routed_threads(self, page) -> list[Chat]:
-        """Walk the virtualized inbox and open only exact enabled Slovak routes."""
+        """Walk the virtualized inbox and open only exact enabled listing routes."""
         from .dialog_routing import _MARK_ROUTE_TARGET_JS
 
         try:

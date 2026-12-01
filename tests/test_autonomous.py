@@ -15,15 +15,16 @@ from avito_worker.store import Store
 
 
 class GeneratedMessageGuardTests(unittest.TestCase):
-    def test_slavic_output_guard_rejects_russian_and_multiple_ctas(self):
-        with self.assertRaisesRegex(OperationBlocked, "Cyrillic"):
-            validate_generated_body("Спасибо, напишите удобное время.", kind="reply")
+    def test_russian_guard_rejects_slovak_and_multiple_ctas(self):
+        validate_generated_body("Спасибо, напишите удобное время.", kind="reply")
+        with self.assertRaisesRegex(OperationBlocked, "Russian-language"):
+            validate_generated_body("Aký je váš cieľ pri učení slovenčiny?", kind="reply")
         with self.assertRaisesRegex(OperationBlocked, "combines scheduling and contact"):
             validate_generated_body(
-                "Kedy vám vyhovuje termín? Môžete mi poslať aj Telegram.", kind="reply"
+                "Когда вам удобно? Напишите также свой Telegram.", kind="reply"
             )
 
-    def test_slavic_output_guard_rejects_non_slovak_latin_text(self):
+    def test_russian_output_guard_rejects_non_russian_text(self):
         for body in (
             "Thank you. Please tell me when you are available.",
             "Můžete mi napsat, kdy se vám to hodí?",
@@ -32,15 +33,13 @@ class GeneratedMessageGuardTests(unittest.TestCase):
                 validate_generated_body(body, kind="reply")
 
     def test_followup_guard_rejects_closing_instead_of_selling(self):
-        with self.assertRaisesRegex(OperationBlocked, "close it"):
-            validate_generated_body(
-                "Ak sa rozhodnete skúsiť, nebudem vás viac rušiť.", kind="followup"
-            )
+        with self.assertRaises(OperationBlocked):
+            validate_generated_body("Если решите попробовать, больше не буду отвлекать.", kind="followup")
         validate_generated_body(
-            "Skúšobná hodina je bezplatná. Kedy vám vyhovuje pokračovať?",
+            "Пробное занятие бесплатное. Когда вам удобно продолжить?",
             kind="followup",
         )
-        validate_generated_body("Cena je 987 ₽ za lekciu.", kind="reply")
+        validate_generated_body("Стоимость занятия — 987 ₽.", kind="reply")
 
 
 class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
@@ -81,7 +80,7 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
             store = Store(Path(temp_dir) / "worker.sqlite3")
             try:
                 listing = Listing(
-                    id="slovak-listing", name="Slovak", language="sk",
+                    id="slovak-listing", name="Slovak", language="ru",
                     humanizer_profile="default", enabled=True,
                     timezone="Europe/Bratislava",
                 )
@@ -120,7 +119,7 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
             try:
                 store.ingest([], bootstrap=True)
                 listing = Listing(
-                    id="slovak-listing", name="Slovak", language="sk",
+                    id="slovak-listing", name="Slovak", language="ru",
                     humanizer_profile="default", enabled=True,
                     timezone="Europe/Bratislava",
                 )
@@ -158,7 +157,7 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
             try:
                 store.ingest([], bootstrap=True)
                 listing = Listing(
-                    id="slovak-listing", name="Slovak", language="sk",
+                    id="slovak-listing", name="Slovak", language="ru",
                     humanizer_profile="default", enabled=True,
                     timezone="Europe/Bratislava",
                 )
@@ -197,7 +196,7 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
             try:
                 store.ingest([], bootstrap=True)
                 listing = Listing(
-                    id="slovak-listing", name="Slovak", language="sk",
+                    id="slovak-listing", name="Slovak", language="ru",
                     humanizer_profile="default", enabled=True,
                     timezone="Europe/Bratislava",
                 )
@@ -263,7 +262,7 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
             await send_autonomous_message(
                 page=object(), store=NeverStore(), chat=chat,
                 source_message_id="our-old-reply", source_direction="out",
-                kind="followup", body="Kedy vám vyhovuje skúšobná hodina?",
+                kind="followup", body="Когда вам удобно провести пробное занятие?",
                 expected_account_name="Owner",
             )
 

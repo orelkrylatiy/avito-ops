@@ -165,13 +165,13 @@ class FollowupStoreTests(unittest.TestCase):
 
     def test_due_draft_uses_persona_once(self):
         from humanizer_framework import MockProvider
-        listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Europe/Moscow', facts={'subject': 'Slovak'}, follow_up_enabled=True)
+        listing = Listing('1', 'Slovak', 'ru', 'tutor', True, 'Europe/Moscow', facts={'subject': 'Slovak'}, follow_up_enabled=True)
         chat = Chat('chat', 'client', (Message('in1', 'in', 'Dobrý deň', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Dobrý deň', '2026-11-29T12:03:00+00:00')), listing_id='1')
         with tempfile.TemporaryDirectory() as d:
             store = Store(Path(d) / 'state.db')
             store.ingest([chat], bootstrap=True)
             store.plan_followup(chat_id='chat', listing=listing, outbound_message_id='out1', history_complete=True, latest_message_id='out1', eligible=True)
-            provider = MockProvider('Dobrý deň, rada nadviažem na našu konverzáciu.')
+            provider = MockProvider('Здравствуйте! Хотела бы продолжить наш разговор.')
             args = dict(now=datetime(2026, 11, 29, 12, 13, tzinfo=UTC), history_complete=True, eligible=True)
             self.assertFalse(prepare_due_draft(store, listing, chat, provider, **(args | {'eligible': False})))
             self.assertTrue(prepare_due_draft(store, listing, chat, provider, **args))

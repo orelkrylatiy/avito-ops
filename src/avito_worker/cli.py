@@ -49,7 +49,7 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--interval", type=int, default=900)
     autonomous = commands.add_parser(
         "autonomous",
-        help="Run the owner-authorized Slovak reply and follow-up worker",
+        help="Run the owner-authorized Russian-language reply and follow-up worker",
     )
     autonomous.add_argument("--cdp", help="Local Chrome CDP endpoint")
     autonomous.add_argument("--interval", type=int, default=60)
@@ -207,12 +207,14 @@ async def execute(args: argparse.Namespace) -> None:
                 cdp_url,
             )
             listings = load_listings(args.listing_config)
-            enabled_slovak = [
+            enabled_listings = [
                 listing for listing in listings.values()
-                if listing.enabled and listing.language == "sk"
+                if listing.enabled and listing.language == "ru"
             ]
-            if not enabled_slovak:
-                raise ValueError("Enable at least one explicitly routed Slovak listing first")
+            if not enabled_listings or any(
+                listing.enabled and listing.language != "ru" for listing in listings.values()
+            ):
+                raise ValueError("Every enabled autonomous route must use Russian (language=ru).")
             await ensure_messenger_open(
                 cdp_url,
                 os.environ.get("AVITO_CHROME_USER_DATA_DIR"),

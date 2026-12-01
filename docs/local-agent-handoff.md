@@ -2,7 +2,7 @@
 
 ## Goal and scope
 
-Build a local-first Avito Messenger worker for the owner's manually authenticated browser. The currently authorized unattended route is the explicitly enabled Slovak listing/persona. It may read recent conversation context (up to 50 messages), draft replies and make one eligible follow-up attempt. Keep the Listing Harness separate. No Avito private API, bulk messaging, CAPTCHA bypass, or other language/listing routes.
+Build an Avito Messenger worker for the owner's manually authenticated browser. Customer-facing messages must always be Russian, even for listings that teach Slovak. Autonomous routes require `language=ru`; generation and sender both reject non-Russian text. It may read recent conversation context (up to 50 messages), draft replies and make one eligible follow-up attempt. Keep the Listing Harness separate. No Avito private API, bulk messaging, CAPTCHA bypass, or unrelated listing routes.
 
 ## Current implementation
 
@@ -33,7 +33,7 @@ The latest issue is in `_thread_snapshot()` / routed-thread loading. Debug witho
 ## Ongoing live checks
 
 1. Images are represented as uninspected attachment markers; keep all other unsupported/deleted events blocked and do not infer missing content or direction.
-2. Keep the configured route language `sk`; Humanizer now has an explicit Slovak policy and the sender blocks Cyrillic, Czech-specific, and unmarked Latin output. Monitor the first eligible generation and send evidence.
+2. Keep the persona output language `ru`. The Humanizer retries one invalid draft with a Russian-only rule; a second invalid draft and any non-Russian sender body fail closed. Verify the provider configuration before enabling autonomous delivery.
 3. Keep the dedicated Work Chrome under Xvfb; the latest read-only scan verified CDP/profile/account identity and all 17 configured routes. Start the autonomous service after the current code review is complete.
 4. Reconcile any post-click uncertainty from fresh visible UI evidence before continuing; never retry an unknown send.
 5. Follow the private playbook's username timing rule.
