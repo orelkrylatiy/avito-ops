@@ -68,6 +68,8 @@ def poll_telegram_subscriptions(store, *, token: str | None = None,
                     store.set_telegram_subscriber(str(chat_id), active=False)
                     stopped += 1
         store.save_telegram_update_offset(update["update_id"] + 1)
+    if started or stopped:
+        LOGGER.info("telegram_subscriptions started=%d stopped=%d", started, stopped)
     return {"started": started, "stopped": stopped, "errors": 0}
 
 
@@ -101,4 +103,6 @@ def send_pending_telegram_notifications(store, *, token: str | None = None,
                 continue
             store.finish_telegram_delivery(item_id, recipient, sent=True)
             sent += 1
+    if sent or unknown:
+        LOGGER.info("telegram_delivery sent=%d unknown=%d", sent, unknown)
     return {"pending": len(store.pending_telegram_notifications()), "sent": sent, "unknown": unknown}

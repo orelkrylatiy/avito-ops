@@ -18,6 +18,16 @@ set -a
 # shellcheck disable=SC1091
 source .env.local
 set +a
+if [[ "$mode" == "full" && -n "${HUMANIZER_ENV_FILE:-}" ]]; then
+  if [[ ! -f "$HUMANIZER_ENV_FILE" ]]; then
+    printf '%s\n' 'Configured HUMANIZER_ENV_FILE does not exist.' >&2
+    exit 2
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  source "$HUMANIZER_ENV_FILE"
+  set +a
+fi
 # local_cdp_playwright temporarily removes proxy variables only while connecting
 # to loopback Chrome. Keep them available to the outbound Humanizer providers.
 if [[ "$mode" == "full" && -z "${AVITO_CDP_URL:-}" ]]; then
