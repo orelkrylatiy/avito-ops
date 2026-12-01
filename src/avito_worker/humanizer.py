@@ -126,6 +126,11 @@ def build_humanizer_request(listing, conversation, sales_plan):
         context=dict(sales_plan.context),
         business_rules=list(sales_plan.business_rules),
         voice=voice,
+        ask_question_override=sales_plan.action in {
+            "answer_and_discover_goal", "clarify_need", "coordinate_time",
+            "move_to_scheduling", "offer_trial", "handle_price_objection",
+            "continue_after_quote", "one_soft_followup",
+        },
     )
 
 
@@ -156,6 +161,11 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
     """Generate a review-only text draft; never sends it to Avito."""
     from humanizer_framework import CommunicationFramework
 
+    # Avito replies need recent conversational context, not only the framework's
+    # generic default of eight messages. The framework caps these values at 50
+    # messages and 50,000 characters.
+    os.environ["HUMANIZER_MAX_HISTORY_MESSAGES"] = "50"
+    os.environ["HUMANIZER_MAX_HISTORY_CHARS"] = "24000"
     request = build_chat_reply_request(listing, conversation, runtime_context)
     result = CommunicationFramework(
         provider=provider, provider_attempts=1, retry_delay_seconds=0
@@ -169,6 +179,8 @@ def generate_followup(listing, conversation, provider, runtime_context=None):
     """Generate a review-only follow-up draft; never sends it to Avito."""
     from humanizer_framework import CommunicationFramework
 
+    os.environ["HUMANIZER_MAX_HISTORY_MESSAGES"] = "50"
+    os.environ["HUMANIZER_MAX_HISTORY_CHARS"] = "24000"
     request = build_followup_request(listing, conversation, runtime_context)
     result = CommunicationFramework(
         provider=provider, provider_attempts=1, retry_delay_seconds=0

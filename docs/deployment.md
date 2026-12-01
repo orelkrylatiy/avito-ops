@@ -1,26 +1,23 @@
-# Linux and VPS operating plan (list observer only; VPS not yet validated)
+# Linux and VPS operating plan (local worker disabled pending live verification; VPS not validated)
 
 ## Current readiness
 
-The repository can run a **visible-list observer** on a Linux machine with the
-owner's manually authenticated Chrome profile. This is not a production message
-worker:
+The local Linux worker uses the owner's manually authenticated Chrome profile. On 2026-12-01, 16 of 17 enabled routes passed read-only verification and historical live sends were confirmed by visible stable IDs. One dialog fails closed on an unsupported event. A script audit found predominantly Cyrillic outputs under the `sk` setting; the missing Slovak Humanizer policy is now fixed and covered offline. Xvfb isolation and parsing are live-verified. The local service is active; its first post-fix cycle found no eligible sends. VPS behavior remains unverified.
 
 - `list-bootstrap`, `list-once` and `list-watch` observe visible conversation
   rows and metadata. They do not ingest message bodies or create verified
   per-message lead events.
 - `route-scan` and `list-watch --route-dialogs` open a bounded set of dialogs
   to inspect the displayed ad title. Opening a dialog may mark it read.
-- `./scripts/run-worker.sh` starts or reuses the configured Chrome, then runs
-  one-minute passive `list-watch`. It does not open conversations. The explicit
-  `./scripts/run-worker.sh routes` mode opts into title routing and may open up
-  to 25 unmapped/stale dialogs per scan.
-- `CDPReader.read_chats()` still fails closed on the current non-empty inbox.
-  No live AI drafts, Telegram notifications, follow-ups or automatic replies
-  are connected.
-- A VPS deployment has not been installed or tested. The Systemd files are
-  templates for list-only observation, are disabled, and are not a production
-  service.
+- `./scripts/run-worker.sh monitor` remains a passive list observer; `routes`
+  opens bounded dialogs to resolve ad titles; `full` sends autonomously on
+  explicitly enabled Slovak routes. Opening dialogs may mark them read.
+- Stable React message IDs, author and timestamps were verified across 16
+  routed dialogs. The remaining dialog stays blocked; no partial data is used.
+- The autonomous path has a durable one-click outbox and unknown-outcome
+  recovery, but its service is disabled pending the outgoing-language and
+  browser-focus fixes. Do not claim that the unsupported dialog is covered.
+- A VPS deployment has not been installed or tested.
 
 ## Principle
 
@@ -105,11 +102,12 @@ an authenticated file-transfer channel and restrict their filesystem
 permissions. Do not rely on Git to move them, and do not bundle browser
 credentials or the Chrome profile with persona files.
 
-The list commands require the configured Chrome process and CDP endpoint to be
+The commands require the configured Chrome process and CDP endpoint to be
 available; `./scripts/run-worker.sh` calls `open-messenger` first and starts
-Chrome with the configured profile if it is stopped. The older `once`/`bootstrap`/`watch`
-message-reader commands also prepare the browser session, but live ingestion
-remains blocked and must not be used as a production service.
+Chrome with the configured profile if it is stopped. The `full` mode uses the
+verified bounded reader and autonomous outbox on enabled Slovak routes. The
+older `once`/`bootstrap`/`watch` commands remain fixture-oriented; use the
+dedicated autonomous command for live replies and follow-ups.
 
 ## Safe list-only smoke test
 
@@ -144,17 +142,17 @@ message IDs.
   reader blocks on the non-empty inbox and these are not production-ready.
 
 The `deploy/systemd/avito-worker.service` template is not enabled by Git. It
-runs the passive foreground monitor, which starts/reuses Chrome and requires a
-bootstrapped visible-list ledger. It does not read client messages or send
-replies. Do not enable a timer for production message processing until G2 is
-accepted and a separate deployment test has passed.
+runs the autonomous Slovak worker and uses the private `.env.local` and SQLite
+database. The local user unit is disabled; a VPS installation has not been
+tested. Do not run it alongside another Worker on the same Chrome profile.
 
 ## Security and recovery
 
 When Avito requests login, MFA, CAPTCHA or another security check, stop and let
-the owner resolve it in the same visible browser. Resume only after fresh
-account/profile verification. No CAPTCHA solver, stealth, proxy rotation or
-anti-bot bypass is part of this project.
+the owner resolve it manually. The isolated Xvfb display has no public VNC
+endpoint; switch to a visible owner-controlled session only for manual recovery.
+Resume only after fresh account/profile verification. No CAPTCHA solver,
+stealth, proxy rotation or anti-bot bypass is part of this project.
 
 Keep CDP at loopback. If the Worker and browser must be on different hosts, use
 an authenticated tunnel that exposes the remote endpoint locally; never bind
@@ -174,11 +172,14 @@ foreground execution. The user-specific environment, browser profile and
 SQLite database are outside Git. This note describes the previous workstation
 setup, not a verified VPS deployment.
 
-## Persistent passive monitor
+## Persistent Slovak worker
 
 `deploy/systemd/avito-worker.service` is the current user-service template. It
-starts `scripts/run-worker.sh monitor`, which starts or reuses the configured
-Work Chrome and then runs passive list monitoring. Chrome is started as a
-transient user service when needed, with only display/session variables passed
-to the Chrome process. The persistent monitor is opt-in; enabling it does not
-enable message ingestion, AI replies or follow-ups.
+starts `scripts/run-worker.sh full`, which starts or reuses the configured
+Work Chrome and runs the autonomous Slovak worker. When
+`AVITO_CHROME_ISOLATED_DISPLAY=true`, Chrome starts under `xvfb-run` using the
+same owner profile; the launcher drops `WAYLAND_DISPLAY` and tags the Chrome
+process so the Worker refuses to attach to a desktop-visible instance. CDP
+remains loopback-only. This isolation has not yet been live-verified. The worker
+opens exact enabled routes and may mark them read. Keep only one Worker process
+per Chrome profile and SQLite DB.

@@ -59,9 +59,12 @@ def chrome_command(
     user_data_dir: str | Path,
     profile_directory: str,
     port: int,
+    *,
+    xvfb_run: str | None = None,
+    env_executable: str | None = None,
 ) -> list[str]:
-    """Build a normal Chrome launch command for the owner's existing profile."""
-    return [
+    """Build Chrome command; optionally isolate its display from desktop focus."""
+    chrome = [
         executable,
         f"--user-data-dir={Path(user_data_dir).expanduser()}",
         f"--profile-directory={profile_directory}",
@@ -71,6 +74,18 @@ def chrome_command(
         "--no-default-browser-check",
         _MESSENGER_URL,
     ]
+    if xvfb_run:
+        env_cmd = env_executable or shutil.which("env") or "/usr/bin/env"
+        return [
+            xvfb_run,
+            "-a",
+            "-s",
+            "-screen 0 1280x900x24 -nolisten tcp",
+            env_cmd,
+            "AVITO_CHROME_ISOLATED_DISPLAY=1",
+            *chrome,
+        ]
+    return chrome
 
 
 def chrome_launch_command(
@@ -83,6 +98,7 @@ def chrome_launch_command(
     env_executable: str | None,
     session_env: dict[str, str] | None = None,
     unit_suffix: str | None = None,
+    xvfb_run: str | None = None,
 ) -> tuple[list[str], bool]:
     """Build a persistent user-service launch when systemd is available.
 
@@ -93,11 +109,18 @@ def chrome_launch_command(
     # Let Chrome restore the owner's existing session. Passing the inbox URL
     # on the command line can open a second Messenger tab on top of a restored
     # one; ensure_messenger_open navigates/creates the target tab after attach.
-    chrome = chrome_command(executable, user_data_dir, profile_directory, port)[:-1]
+    chrome = chrome_command(
+        executable, user_data_dir, profile_directory, port, xvfb_run=xvfb_run,
+        env_executable=env_executable,
+    )[:-1]
     if not systemd_run or not env_executable:
         return chrome, False
     environment = os.environ if session_env is None else session_env
-    forwarded = [f"{key}={environment[key]}" for key in _CHROME_SESSION_ENV if key in environment]
+    forwarded = [
+        f"{key}={environment[key]}"
+        for key in _CHROME_SESSION_ENV
+        if key in environment and not (xvfb_run and key == "WAYLAND_DISPLAY")
+    ]
     suffix = unit_suffix or str(os.getpid())
     unit = f"avito-work-chrome-{port}-{suffix}"
     return (
@@ -274,6 +297,56 @@ def _running_chrome_uses_profile(
     return False
 
 
+def _running_chrome_is_isolated(profile: Path, cdp_port: int) -> bool:
+    """Verify Chrome is a child of our private xvfb-run wrapper."""
+    proc_root = Path("/proc")
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return False
+    port_arg = f"--remote-debugging-port={cdp_port}"
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = [part.decode(errors="replace") for part in entry.joinpath("cmdline").read_bytes().split(b"\0") if part]
+            status = entry.joinpath("status").read_text(errors="replace")
+        except OSError:
+            continue
+        joined = " ".join(args)
+        if not args or "xvfb-run" in joined or "--type=" in joined:
+            continue
+        if port_arg not in joined or str(profile) not in joined:
+            continue
+        parent_match = re.search(r"(?m)^PPid:\s*(\d+)", status)
+        if not parent_match:
+            return False
+        parent_pid = parent_match.group(1)
+        try:
+            parent_cmd = Path(f"/proc/{parent_pid}/cmdline").read_bytes().replace(b"\0", b" ")
+            siblings = list(proc_root.iterdir())
+        except OSError:
+            return False
+        if b"xvfb-run" not in parent_cmd or b"AVITO_CHROME_ISOLATED_DISPLAY=1" not in parent_cmd:
+            return False
+        for sibling in siblings:
+            if not sibling.name.isdigit():
+                continue
+            try:
+                sibling_status = sibling.joinpath("status").read_text(errors="replace")
+                sibling_parent = re.search(r"(?m)^PPid:\s*(\d+)", sibling_status)
+                sibling_cmd = sibling.joinpath("cmdline").read_bytes()
+            except OSError:
+                continue
+            if (
+                sibling_parent and sibling_parent.group(1) == parent_pid
+                and sibling_cmd.split(b"\0", 1)[0].endswith(b"Xvfb")
+            ):
+                return True
+        return False
+    return False
+
+
 def verify_configured_chrome_profile(
     user_data_dir: str | None, profile_directory: str | None, cdp_url: str
 ) -> None:
@@ -287,6 +360,13 @@ def verify_configured_chrome_profile(
     ):
         raise HumanRequired(
             "The configured CDP endpoint is not owned by the configured Chrome profile."
+        )
+    if (
+        os.environ.get("AVITO_CHROME_ISOLATED_DISPLAY", "false").lower() == "true"
+        and not _running_chrome_is_isolated(profile, port)
+    ):
+        raise HumanRequired(
+            "The configured Work Chrome is not isolated from desktop focus."
         )
 
 
@@ -328,6 +408,9 @@ async def ensure_messenger_open(
 
     launched = False
     profile = _profile_path(user_data_dir)
+    isolated_display = (
+        os.environ.get("AVITO_CHROME_ISOLATED_DISPLAY", "false").lower() == "true"
+    )
     async with local_cdp_playwright() as playwright:
         from playwright.async_api import Error as PlaywrightError
 
@@ -346,7 +429,21 @@ async def ensure_messenger_open(
                 port,
                 systemd_run=shutil.which("systemd-run"),
                 env_executable=shutil.which("env"),
+                xvfb_run=(
+                    shutil.which("xvfb-run")
+                    if os.environ.get("AVITO_CHROME_ISOLATED_DISPLAY", "false").lower()
+                    == "true"
+                    else None
+                ),
             )
+            if (
+                os.environ.get("AVITO_CHROME_ISOLATED_DISPLAY", "false").lower()
+                == "true"
+                and not shutil.which("xvfb-run")
+            ):
+                raise HumanRequired(
+                    "Isolated browser display was requested but xvfb-run is unavailable."
+                )
             try:
                 process = await asyncio.create_subprocess_exec(
                     *command,
@@ -389,6 +486,12 @@ async def ensure_messenger_open(
                 raise ReconRequired(
                     f"Chrome was started (pid {process.pid}) but its local CDP endpoint did not become ready."
                 ) from None
+
+        if isolated_display and not _running_chrome_is_isolated(profile, port):
+            raise HumanRequired(
+                "The Work Chrome is still attached to the desktop and can steal focus. "
+                "Close that dedicated Work Chrome once so it can relaunch under Xvfb."
+            )
 
         try:
             if not _running_chrome_uses_profile(profile, port):

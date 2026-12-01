@@ -118,6 +118,38 @@ class FollowupStoreTests(unittest.TestCase):
             self.assertEqual(store.db.execute("SELECT COUNT(*) FROM followup_plans WHERE status='pending'").fetchone()[0], 1)
             store.close()
 
+    def test_sent_followup_blocks_another_followup_for_the_same_chat(self):
+        listing = Listing('1', 'Slovak', 'sk', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)
+        first = Chat('chat', 'client', (
+            Message('in1', 'in', 'Dobrý deň', '2026-11-29T12:00:00+00:00'),
+            Message('out1', 'out', 'Môžeme skúsiť hodinu?', '2026-11-29T12:03:00+00:00'),
+        ), listing_id='1')
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            store.ingest([first], bootstrap=True)
+            self.assertTrue(store.plan_followup(
+                chat_id='chat', listing=listing, outbound_message_id='out1',
+                history_complete=True, latest_message_id='out1', eligible=True,
+            ))
+            item = store.reserve_autonomous_send(
+                chat_id='chat', source_message_id='out1', kind='followup',
+                body='Kedy vám vyhovuje skúšobná hodina?',
+            )
+            self.assertTrue(store.begin_autonomous_send(int(item['id'])))
+            self.assertTrue(store.finish_autonomous_send(
+                int(item['id']), confirmed=True, sent_message_id='followup-1',
+            ))
+            later = Chat('chat', 'client', first.messages + (
+                Message('in2', 'in', 'Večer.', '2026-11-29T12:20:00+00:00'),
+                Message('out2', 'out', 'Ďakujem.', '2026-11-29T12:22:00+00:00'),
+            ), listing_id='1')
+            store.ingest([later])
+            self.assertFalse(store.plan_followup(
+                chat_id='chat', listing=listing, outbound_message_id='out2',
+                history_complete=True, latest_message_id='out2', eligible=True,
+            ))
+            store.close()
+
     def test_listing_quiet_hours_are_applied_to_plan(self):
         from datetime import time
         listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Asia/Almaty',

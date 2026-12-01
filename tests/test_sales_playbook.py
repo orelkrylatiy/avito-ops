@@ -87,6 +87,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             ),
         )
         request = build_humanizer_request(listing, conversation, plan)
+        self.assertIs(request.ask_question_override, True)
         self.assertEqual(request.context, plan.context)
         self.assertEqual(request.business_rules, list(plan.business_rules))
         self.assertEqual(request.message_type.value, plan.message_type)
@@ -100,6 +101,27 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("преподаватель примерного языка", rendered)
         self.assertIn("coordinate_time", rendered)
         self.assertIn("только эти окна", rendered)
+
+    def test_scheduling_reply_has_one_next_step_without_telegram_request(self):
+        listing = self.listing(language="sk")
+        plan = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(stage="scheduling"),
+            latest_message="Ktoré dni a časy vám vyhovujú?",
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertIn("только один следующий шаг", rules)
+        self.assertIn("Не проси Telegram", rules)
+        self.assertNotIn("попроси контакт клиента", rules)
+
+    def test_unknown_goal_reply_prioritizes_goal_question_before_external_contact(self):
+        request = build_chat_reply_request(
+            self.listing(language="sk"),
+            [("user", "Dobrý deň, zaujíma ma slovenčina.")],
+            SalesRuntimeContext(stage="new"),
+        )
+        rules = "\n".join(request.business_rules)
+        self.assertIn("один короткий вопрос о цели", rules)
+        self.assertNotIn("попроси контакт клиента", rules)
 
     def test_latest_message_intent_overrides_default_stage_action(self):
         engine = SalesEngine()
@@ -122,6 +144,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             state,
         )
         self.assertEqual(request.context["sales_decision"]["action"], "answer_price_question")
+        self.assertIs(request.ask_question_override, False)
 
         objection = engine.plan_reply(
             listing,

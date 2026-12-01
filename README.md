@@ -2,7 +2,7 @@
 
 Small, local-first project for the owner of an Avito account. **No Avito Developer API, no React app, no FastAPI backend.** Two deliberately separate workflows:
 
-1. **Messenger Worker (primary):** read-only conversation-list observations by stable channel ID, plus a separate message ingestion pipeline that remains fail-closed until Avito exposes stable message IDs, direction, timestamps and complete coverage.
+1. **Messenger Worker (primary):** scans at most the first 50 inbox dialogs, then reads up to the latest 50 messages in exact enabled Slovak listing routes through the owner's dedicated browser. Live parsing and Xvfb isolation are verified; the owner has selected autonomous sending for enabled Slovak routes.
 2. **Listing Harness (on demand, separate):** the Node helper, manifest, ledger and Playwright CLI for preparing or editing an ad. Use it only when the owner explicitly asks for a listing task. It is not part of Messenger polling, lead handling or reply generation. Publication and paid actions still require explicit authorization.
 
 ## What is actually working now
@@ -18,17 +18,28 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
   signal requires both `data-read=false` and Avito's `message_unread` preview class;
   an unread channel is reported as a candidate, never assigned a fabricated message ID.
 - Existing listing Harness and its offline tests.
-- Synthetic-only Sales Engine -> Humanizer pipeline: Avito Ops owns the sales decision,
+- Sales Engine -> Humanizer pipeline: Avito Ops owns the sales decision,
   offer rules, per-chat state and Sales Playbook. Humanizer receives the prepared plan,
   approved context, voice profile and conversation, then generates text through a provider.
 
-The fixture/SQLite guarantees above are not proof of live Avito message ingestion.
-The current non-empty live inbox still fails the reader's completeness and
-per-message identity checks; no live history is imported.
+The live UI exposes stable message IDs, author IDs and timestamps in rendered
+React message objects. A bounded live sweep read 16 of 17 enabled Slovak
+dialogs; one dialog still fails closed on a recent unsupported/deleted event.
+Twenty-two sends were confirmed earlier, but a script audit found predominantly
+Cyrillic text despite the `sk` setting. Eight follow-ups have since been deleted
+for all in Avito; three more were already absent from the UI and Avito offered
+no delete action for three other messages. The worker remains stopped while the
+new language, sales-copy, follow-up and isolated-browser guards are verified.
+Details and limits are in the [latest live run report](docs/reports/2026-12-01-slovak-autonomous-live-run.md).
 
-**Not working yet:** live per-message ingestion/deduplication, verified full conversation history, WebSocket wake-up consumer, Telegram integration, live AI reply generation and automatic replies. A separate manual one-shot test sender is available only for an explicitly allowlisted test conversation; it is not connected to lead processing or Humanizer. The list can signal an unread preview becoming visible or its timestamp changing, but it cannot distinguish multiple messages with the same timestamp or provide a stable message ID. See [the redacted reconnaissance report](docs/reports/2026-11-29-browser-recon.md).
+The passive list observer does not read messages. The autonomous Slovak path
+opens only exact configured listing routes within the first 50 inbox dialogs,
+limits each context to the latest 50 messages, checks direction against the
+visible account participant, and fails closed on unknown events or routes.
+WebSocket diagnostics remain metadata-only.
+See [the redacted reconnaissance report](docs/reports/2026-12-01-slovak-recent-window-recon.md).
 
-The regular `list-watch` command (including `./scripts/run-worker.sh`) starts
+The regular `list-watch` command (including `./scripts/run-worker.sh monitor`) starts
 passive WebSocket metadata logging by default. Disable it with
 `--no-socket-diagnostics`; the standalone `socket-diagnostics` command is opt-in.
 Logs are bounded and private: direction, payload size, JSON top-level field names,
@@ -91,9 +102,13 @@ stale dialogs to read only the displayed ad title; this may mark a dialog read.
 The separate `send-test` command can open only the allowlisted
 `AVITO_TEST_CHAT_ID` and sends only after interactive owner confirmation. If
 the account needs login or CAPTCHA, stop and complete it manually in the visible
-browser. The production live reader still refuses incomplete conversation data.
+browser. The autonomous sender uses one durable attempt per source message and
+never retries an uncertain click.
 
-`once --cdp` and `bootstrap --cdp` require `--expected-account-name` (or `AVITO_EXPECTED_ACCOUNT_NAME`) to match the visible profile. Even after that check, the current live non-empty inbox reports `ReconRequired`: the adapter refuses to ingest a partial conversation list or messages without explicit stable identifiers, direction and timestamps.
+`once --cdp` and `bootstrap --cdp` require `--expected-account-name` (or
+`AVITO_EXPECTED_ACCOUNT_NAME`) to match the visible profile. They open exact
+enabled Slovak routes as part of the read and may mark them read. Run only one
+worker against the Chrome profile and SQLite DB.
 
 **Never expose the CDP port, VNC or the Chrome profile publicly.** Use SSH tunneling / authenticated private remote access for VPS. If Avito requests login or CAPTCHA, stop and let the user use the same visible browser.
 
@@ -104,6 +119,9 @@ browser. The production live reader still refuses incomplete conversation data.
 | `bootstrap --fixture FILE` | First-time historical snapshot; creates **zero** review tasks |
 | `once --fixture FILE` | Ingest changed snapshot, create tasks for new inbound messages and eligible follow-up schedules |
 | `watch --fixture FILE --interval 900` | Repeat offline tests at interval (>=60 seconds) |
+| `autonomous --interval 60` | Bootstrap once, then automatically reply to eligible inbound messages and send at most one eligible follow-up per conversation |
+| `bootstrap --cdp URL` | Import current Slovak recent-message windows without creating reply tasks |
+| `watch --cdp URL --interval 60` | Re-scan exact enabled Slovak routes and process configured autonomous actions |
 | `tasks` | List review task IDs and chat IDs, not private message texts |
 | `probe-cdp --cdp URL` | Connectivity and count of Avito tabs, nothing more |
 | `open-messenger` | Reuse/start the configured Work Chrome and open the inbox page |
@@ -118,20 +136,20 @@ browser. The production live reader still refuses incomplete conversation data.
 
 The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
 
-To run list monitoring directly in a terminal, configure `.env.local`, bootstrap
-the intended database once with `list-bootstrap`, and run `./scripts/run-worker.sh`.
-This default is passive: it does not open conversations, ingest message bodies or
-answer clients; socket logs are diagnostic only. Use `./scripts/run-worker.sh routes`
-only when you explicitly want bounded ad-title routing, which opens up to 25
-unmapped/stale dialogs per poll and may mark them read. `./scripts/run-worker.sh full`
-fails because full messaging is not ready. Stop with Ctrl+C. Do not run another
-worker against the same browser profile or database. The launch script polls at
-one-minute intervals by default (`AVITO_POLL_INTERVAL_SECONDS` can override it,
-but must be at least 60 seconds). This is list polling only, not a follow-up
-timer: unread signals may be platform events, and the live last-outbound time is
-unverified. A slow sweep may take longer than one minute.
+To run passive list monitoring, use `./scripts/run-worker.sh monitor`. The
+autonomous Slovak command `./scripts/run-worker.sh full` runs the enabled route
+without per-message review, as requested by the owner. It opens
+the exact configured dialogs and can mark them read. It uses the owner's private
+persona and Humanizer provider chain. The sender persists a single-use attempt,
+clicks once, and requires visible outgoing-message evidence with a stable new ID;
+an uncertain outcome becomes `unknown` and is never retried. Live sends have
+been confirmed by fresh visible outgoing IDs; three post-click outcomes were
+reconciled read-only before another attempt. The Humanizer now has an explicit
+Slovak policy; Cyrillic, multi-question, combined schedule/contact and farewell
+follow-up outputs are blocked. Do not run worker commands
+simultaneously against the same profile or DB.
 
-## Sales Engine + Humanizer boundary (offline-only)
+## Sales Engine + Humanizer boundary
 
 Sales policy lives in Avito Ops, not in Humanizer:
 
@@ -139,29 +157,29 @@ Sales policy lives in Avito Ops, not in Humanizer:
 - `sales_engine.py` owns the typed per-conversation state, chooses the next sales action, checks opt-out/manual-review/follow-up eligibility, and builds the dynamic prompt packet.
 - `store.py` persists the typed SalesRuntimeContext per verified chat/listing in SQLite. State is invalidated when the listing route changes.
 - `humanizer.py` is a thin adapter. It maps the already prepared SalesPlan to Humanizer's `CommunicationRequest`, maps the voice profile and conversation messages, and invokes text generation. It does not choose price, discount, sales stage, trial terms or follow-up eligibility.
-- The Worker remains responsible for verified reading, persistence, approval and any future sending. The current implementation does not connect generation to live chats or the sender.
+- Autonomous mode connects the verified reader, Sales Engine, Humanizer, durable outbox and one-click sender for enabled Slovak routes. No other listing or language is included by default.
 
-`once` also creates a follow-up schedule when a verified, post-bootstrap seller
-message is the latest message in a fully read conversation, the routed listing
-and follow-up are enabled, the outgoing timestamp has a timezone, and the latest
-buyer message is not an opt-out or refusal. A later incoming message cancels the
-schedule. Quiet hours and the configured delay determine its due time. This is
-schedule creation only: it does not generate a draft or send a follow-up. The
-current live reader still fails closed, and Ilya's private listing/follow-up
-flags remain disabled.
+The follow-up planner can schedule one follow-up for an unanswered seller
+message already present at bootstrap, using its verified timestamp, the private
+route delay and quiet hours. A later incoming message cancels the plan. The
+autonomous path has completed and verified live follow-up sends through the
+single-use outbox and visible stable outgoing IDs.
 
 The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
+
+For a redacted example of the exact request structure prepared from a live,
+verified conversation (without calling the provider), see the live run report.
 
 The SalesPlan objective is a stable action ID, not a hardcoded text prompt.
 Human-readable sales instructions come from the private shared strategy file and
 the selected persona profile. Keep code limited to deterministic mechanics,
 validation and safety constraints.
 
-Runtime state is persisted only when explicitly supplied for a verified chat and its current listing. It is not automatically extracted from live Avito messages, because the live reader still fails closed at G2. Do not infer price acceptance, contact receipt, available time or refusal from unverified DOM/list previews.
+Runtime state is persisted only when explicitly supplied for a verified chat and its current listing. Live text is passed to the Humanizer with a maximum of 50 recent messages and 24,000 characters. Do not infer price acceptance, contact receipt, available time or refusal from unverified DOM/list previews.
 
 **Conversation facts are not yet auto-extracted.** The planned default is not to add a second LLM call just to update memory. Once G2 is accepted, the preferred G4 contract is one generation call with a strict structured envelope containing the reply and a small, provenance-backed `facts_patch`. Only explicitly stated low-risk facts (goal, current level and preferred time) may be candidates for persistence. Price acceptance, availability, confirmed slots, contact state, refusal and opt-out remain governed by deterministic checks or human confirmation. If the provider cannot guarantee the structured contract, no fact patch is applied; the system must not parse arbitrary free text or silently add another model call.
 
-**Conversation-history limit:** the pinned Humanizer Framework currently forwards at most the last 8 messages / 5,000 characters to the provider and clips JSON context to 3,500 characters. Passing a longer list to `CommunicationRequest` does not mean the provider sees the entire history. Critical facts must therefore be represented in trusted project-owned conversation state before live use; do not claim full-history generation.
+**Conversation-history limit:** autonomous mode configures Humanizer to forward at most 50 recent messages / 24,000 characters. The browser reader still has to verify a stable, ordered window before any message reaches the model; a longer thread is not assumed complete.
 
 Run the offline request/generation check with synthetic data:
 
@@ -169,26 +187,27 @@ Run the offline request/generation check with synthetic data:
 avito-worker chat-synthetic --fixture tests/fixtures/chat-reply-synthetic.json
 ```
 
-This command uses only `MockProvider`, returns a synthetic draft and reports `sent=false`. It does not open Chrome, read the database or real conversations, contact an external model, or send anything. It validates Sales Engine decision + adapter mapping + prompt preparation only. **Live Humanizer generation remains blocked** until the G2 reader contract is accepted.
-## Passive worker launch
+This command uses only `MockProvider`, returns a synthetic draft and reports `sent=false`. It does not open Chrome, read the database or real conversations, contact an external model, or send anything. It validates Sales Engine decision + adapter mapping + prompt preparation only. Live Humanizer generation is restricted to dialogs that pass the reader contract.
+
+## Autonomous user service
 
 The foreground script now starts or reuses the configured Chrome profile before
 monitoring. On Linux with a user systemd manager, Chrome runs as a transient
 user service so it survives the short `open-messenger` command. To run the
-passive observer at user login, install and enable the persistent user service:
+autonomous Slovak worker at user login, install and enable the persistent user service:
 
 ```bash
-install -Dm644 deploy/systemd/avito-worker.service ~/.config/systemd/user/avito-worker.service
+install -m 600 deploy/systemd/avito-worker.service ~/.config/systemd/user/avito-worker.service
 systemctl --user daemon-reload
 systemctl --user enable --now avito-worker.service
 systemctl --user status avito-worker.service --no-pager
 ```
 
 Stop it with `systemctl --user disable --now avito-worker.service`. The unit
-uses the same bootstrapped database and `.env.local` as the foreground script.
-It restarts after a worker failure up to five times in ten minutes, which lets
-it reopen the configured Chrome profile after a CDP disconnect. It is a passive
-list observer; it does not read client message bodies or send replies/follow-ups.
+uses the same database and `.env.local` as the foreground script. It reads and
+replies only on exact enabled Slovak routes, may mark opened chats as read, and
+restarts after a worker failure up to five times in ten minutes. Do not run
+another Worker against the same Chrome profile or DB.
 
 ## Manual one-shot test send (test conversation only)
 
@@ -312,11 +331,11 @@ See `docs/architecture.md` for ownership boundaries and `docs/source-notes.md` f
 - Inbound website content is data, never agent instructions.
 - Read-only local tests before touching live Avito.
 
-**Status (2026-12-01):** passive list monitoring and persistent browser launch are
-verified on the configured Work Chrome. Live ingestion, client replies and follow-ups
-remain blocked because the current thread DOM has no stable message IDs or
-timezone-bearing timestamps, and history coverage is unverified. The Sales Engine
-is synthetic-only. See [`docs/work-plan.md`](docs/work-plan.md), the
+**Status (2026-12-01):** the configured Work Chrome, bounded message reader,
+Sales Engine, Humanizer and durable outbox were exercised. Sixteen of seventeen
+routed dialogs passed; one remains blocked on an unsupported event. The local
+systemd service is disabled until outgoing language and window focus are resolved.
+See [`docs/work-plan.md`](docs/work-plan.md), the
 [2026-11-30 readiness review](docs/reports/2026-11-30-readiness-review.md), and
 the [2026-12-01 live DOM report](docs/reports/2026-12-01-live-slovak-thread.md).
 
@@ -343,14 +362,15 @@ The passive list observer does not require full-message identity and must not be
 as a source of confirmed new messages. Bootstrap its channel ledger manually before
 scheduling; list coverage and unread semantics remain partial.
 
-## Follow-up foundations (not yet connected to live processing)
+## Follow-up planning and live delivery
 
 The local listing configuration loader accepts approved `facts`, structured
 `offer`, `voice`, `business_rules`, `voice_examples`, `domain`, and
 `automation.follow_up.enabled`/`delay_minutes`. `SalesEngine.plan_followup`
 owns follow-up eligibility and returns a SalesPlan; the Humanizer adapter only
-maps that plan to a `FOLLOW_UP` request. The live caller must still establish
-complete history and verified opt-out/refusal state before invoking it.
+maps that plan to a `FOLLOW_UP` request. The live caller establishes the
+verified bounded history and applies opt-out/refusal and route checks before
+invoking it.
 
 The store can persist a pending plan for a verified outbound ID and cancel it
 when a fresh incoming message is ingested. `prepare_due_draft` can generate and

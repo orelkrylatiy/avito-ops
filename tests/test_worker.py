@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from avito_worker.adapters import FixtureReader, normalize_live_snapshot
+from avito_worker.adapters import FixtureReader, LiveCDPReader, normalize_live_snapshot, normalize_live_thread
 from avito_worker.browser_session import (
     _collapse_duplicate_messenger_pages,
     chrome_command,
@@ -38,6 +38,14 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class WorkerTest(unittest.TestCase):
+    def test_live_reader_enforces_fifty_row_scan_cap(self):
+        reader = LiveCDPReader("http://127.0.0.1:9224", max_list_rows=50)
+        self.assertEqual(reader.max_list_rows, 50)
+        with self.assertRaisesRegex(ValueError, "max_list_rows"):
+            LiveCDPReader("http://127.0.0.1:9224", max_list_rows=51)
+        with self.assertRaisesRegex(ValueError, "max_dialogs"):
+            LiveCDPReader("http://127.0.0.1:9224", max_dialogs=51)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / "state.sqlite3")
@@ -358,6 +366,37 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaises(ReconRequired):
             normalize_live_snapshot(ready | {"chats": [{"chat_id": "c-1", "messages": [message | {"source_marker": "platformMessage/text"}]}]})
 
+    def test_live_thread_accepts_only_explicit_platform_events_outside_direction_checks(self):
+        thread = {
+            "origin": "https://www.avito.ru",
+            "path": "/profile/messenger/channel/c-1",
+            "login_required": False, "captcha": False, "account_verified": True,
+            "loading": False, "history_loaded": True,
+            "bounded_window_verified": True,
+            "chat_id": "c-1", "listing_title": "Slovak", "listing_id": "slovak-1",
+            "root_count": 4,
+            "messages": [
+                {"kind": "platform_system", "source_marker": "platformMessage/text"},
+                {"kind": "conversation", "source_marker": "", "message_id": "m-1",
+                 "direction": "in", "text": "Dobrý deň", "at": "2026-01-01T10:00:00Z"},
+                {"kind": "deleted", "source_marker": "", "message_id": "m-deleted",
+                 "direction": "out", "text": "", "at": "2026-01-01T10:01:00Z",
+                 "deleted": True, "channel_matches": True,
+                 "direction_side_matches": True},
+                {"kind": "platform_system", "source_marker": "platformMessage/text",
+                 "text": "synthetic platform reminder"},
+            ],
+        }
+        chat = normalize_live_thread(thread)
+        self.assertEqual([message.message_id for message in chat.messages], ["m-1"])
+        thread["messages"][2]["direction"] = ""
+        with self.assertRaisesRegex(ReconRequired, "deleted event"):
+            normalize_live_thread(thread)
+        thread["messages"][2]["direction"] = "out"
+        thread["messages"][0]["source_marker"] = "unknown"
+        with self.assertRaisesRegex(ReconRequired, "platform event"):
+            normalize_live_thread(thread)
+
     def test_live_snapshot_keeps_identical_messages_distinct_by_stable_ids(self):
         snapshot = {
             "origin": "https://www.avito.ru",
@@ -498,6 +537,18 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("--remote-debugging-address=127.0.0.1", command)
         self.assertEqual(command[-1], "https://www.avito.ru/profile/messenger")
 
+    def test_isolated_chrome_launcher_runs_in_a_private_xvfb_display(self):
+        command = chrome_command(
+            "/usr/bin/google-chrome", "/private/profile", "Default", 9224,
+            xvfb_run="/usr/bin/xvfb-run",
+        )
+        self.assertEqual(command[:4], [
+            "/usr/bin/xvfb-run", "-a", "-s",
+            "-screen 0 1280x900x24 -nolisten tcp",
+        ])
+        self.assertIn("--remote-debugging-address=127.0.0.1", command)
+        self.assertIn("--user-data-dir=/private/profile", command)
+
     def test_persistent_chrome_launcher_filters_worker_environment(self):
         command, managed = chrome_launch_command(
             "/usr/bin/google-chrome",
@@ -521,6 +572,23 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("DISPLAY=:1", command)
         self.assertNotIn("AVITO_EXPECTED_ACCOUNT_NAME=private seller", command)
         self.assertNotIn("OPENAI_API_KEY=secret", command)
+        self.assertNotIn("https://www.avito.ru/profile/messenger", command)
+
+    def test_isolated_persistent_launcher_drops_wayland_and_marks_private_display(self):
+        command, managed = chrome_launch_command(
+            "/usr/bin/google-chrome", "/private/profile", "Default", 9224,
+            systemd_run="/usr/bin/systemd-run", env_executable="/usr/bin/env",
+            xvfb_run="/usr/bin/xvfb-run",
+            session_env={
+                "HOME": "/home/test", "DISPLAY": ":0",
+                "WAYLAND_DISPLAY": "wayland-0", "DBUS_SESSION_BUS_ADDRESS": "private",
+            },
+            unit_suffix="xvfb-test",
+        )
+        self.assertTrue(managed)
+        self.assertIn("/usr/bin/xvfb-run", command)
+        self.assertIn("AVITO_CHROME_ISOLATED_DISPLAY=1", command)
+        self.assertNotIn("WAYLAND_DISPLAY=wayland-0", command)
         self.assertNotIn("https://www.avito.ru/profile/messenger", command)
 
     def test_live_cli_uses_private_expected_account_setting_by_default(self):

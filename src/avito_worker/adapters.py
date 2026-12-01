@@ -59,13 +59,7 @@ class FixtureReader:
 
 
 def normalize_live_snapshot(snapshot: dict[str, Any]) -> list[Chat]:
-    """Convert only a complete, explicitly identified DOM snapshot.
-
-    This deliberately does not manufacture message IDs from text, timestamps,
-    DOM order, or a list position. Avito's currently observed message nodes do
-    not expose a stable message ID, direction, or timestamp, so the live reader
-    raises ``ReconRequired`` before returning an incomplete inbox.
-    """
+    """Convert a complete, explicitly identified empty or fixture-like snapshot."""
     if not isinstance(snapshot, dict):
         raise ReconRequired("Avito returned an unrecognized inbox state.")
     if snapshot.get("origin") != "https://www.avito.ru":
@@ -178,6 +172,257 @@ def normalize_live_snapshot(snapshot: dict[str, Any]) -> list[Chat]:
     return result
 
 
+def normalize_live_thread(snapshot: dict[str, Any]) -> Chat:
+    """Normalize one verified, bounded thread snapshot from Avito's rendered UI."""
+    if not isinstance(snapshot, dict):
+        raise ReconRequired("Avito returned an unrecognized conversation state.")
+    if snapshot.get("origin") != "https://www.avito.ru":
+        raise ReconRequired("The active page is not the verified Avito origin.")
+    if snapshot.get("login_required") or snapshot.get("captcha"):
+        raise HumanRequired("Avito requires manual login or security verification.")
+    if snapshot.get("account_verified") is not True:
+        raise HumanRequired("The visible Avito profile does not match the configured account.")
+    if snapshot.get("loading") or snapshot.get("history_loaded") is not True:
+        raise ReconRequired("The Avito conversation has not finished loading.")
+    if snapshot.get("bounded_window_verified") is not True:
+        codes = snapshot.get("coverage_failure_codes", [])
+        safe_codes = [
+            code for code in codes
+            if code in {
+                "short_window_with_more_or_unknown_history", "message_root_count_mismatch",
+                "participant_count_mismatch", "owner_identity_mismatch", "unknown_event",
+                "unsupported_event", "channel_identity_mismatch", "direction_unverified",
+                "message_side_mismatch", "deleted_message", "missing_message_identity_or_text",
+                "duplicate_message_id", "timestamp_invalid", "message_order_invalid",
+                "incoming_on_right", "outgoing_on_left", "message_side_unrecognized",
+            }
+        ] if isinstance(codes, list) else []
+        detail = ",".join(safe_codes) if safe_codes else "unclassified"
+        raise ReconRequired(f"The latest-message window is incomplete or could not be verified ({detail}).")
+    chat_id = snapshot.get("chat_id")
+    title = snapshot.get("listing_title")
+    listing_id = snapshot.get("listing_id")
+    messages = snapshot.get("messages")
+    root_count = snapshot.get("root_count")
+    if (
+        not isinstance(chat_id, str) or not chat_id or len(chat_id) > 200
+        or not isinstance(title, str) or not title
+        or not isinstance(listing_id, str) or not listing_id
+        or not isinstance(messages, list) or type(root_count) is not int
+        or root_count != len(messages) or not messages
+    ):
+        raise ReconRequired("The selected conversation is missing its verified identity or message window.")
+
+    converted: list[Message] = []
+    seen_message_ids: set[str] = set()
+    for raw in messages:
+        if not isinstance(raw, dict):
+            raise ReconRequired("A rendered message has an unsupported structure.")
+        kind = raw.get("kind")
+        if kind == "platform_system":
+            if raw.get("source_marker") != "platformMessage/text":
+                raise ReconRequired("A platform event has unverified origin.")
+            continue
+        if kind == "deleted":
+            if (
+                raw.get("deleted") is not True
+                or raw.get("source_marker")
+                or not all(
+                    isinstance(raw.get(key), str) and raw[key]
+                    for key in ("message_id", "direction", "at")
+                )
+                or raw.get("direction") not in {"in", "out"}
+                or len(raw["message_id"]) > 200
+                or not _valid_timestamp(raw["at"])
+                or raw.get("channel_matches") is not True
+                or raw.get("direction_side_matches") is not True
+            ):
+                raise ReconRequired("A deleted event lacks verified identity, direction, time, or origin.")
+            if raw["message_id"] in seen_message_ids:
+                raise ReconRequired("The selected conversation contains duplicate message IDs.")
+            seen_message_ids.add(raw["message_id"])
+            # Keep its ID/order in live verification, but never store a deleted
+            # event in the inbox or expose it to Humanizer context.
+            continue
+        if kind != "conversation" or raw.get("source_marker") == "platformMessage/text":
+            raise ReconRequired("A message has an ambiguous event type.")
+        if not all(isinstance(raw.get(key), str) and raw[key] for key in ("message_id", "direction", "text", "at")):
+            raise ReconRequired("A message lacks a stable ID, verified author, timestamp, or text.")
+        if len(raw["message_id"]) > 200 or len(raw["text"]) > 20000 or not _valid_timestamp(raw["at"]):
+            raise ReconRequired("A message identity, text, or timestamp is malformed.")
+        if raw["message_id"] in seen_message_ids:
+            raise ReconRequired("The selected conversation contains duplicate message IDs.")
+        seen_message_ids.add(raw["message_id"])
+        try:
+            converted.append(Message(
+                message_id=raw["message_id"], direction=raw["direction"],
+                text=raw["text"], at=raw["at"],
+            ))
+        except ValueError as exc:
+            raise ReconRequired("A conversation message could not be normalized safely.") from exc
+    if not converted:
+        raise ReconRequired("The selected conversation has no supported text messages.")
+    try:
+        return Chat(
+            chat_id=chat_id, title=title, listing_id=listing_id,
+            messages=tuple(converted),
+        )
+    except ValueError as exc:
+        raise ReconRequired("The selected conversation contains ambiguous message identities.") from exc
+
+
+_LIVE_THREAD_JS = r"""(arg) => {
+  const visible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+  };
+  const marker = (name) => [...document.querySelectorAll('[data-marker]')]
+    .find(el => el.getAttribute('data-marker') === name && visible(el));
+  const norm = value => String(value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  const path = location.pathname;
+  const route = path.match(/^\/profile\/messenger\/channel\/([^/?#]+)\/?$/);
+  const profile = marker('osp-sidebar/tools/profile/name');
+  const login = /^\/(profile\/login|registration)(\/|$)/.test(path) || !!marker('auth-popup');
+  const captcha = [...document.querySelectorAll('[data-marker*="captcha" i],iframe[src*="captcha" i]')].some(visible);
+  const history = marker('messagesHistory/list');
+  const messageFor = el => {
+    const key = Object.keys(el).find(k => k.startsWith('__reactFiber'));
+    let fiber = key ? el[key] : null;
+    for (let depth = 0; fiber && depth < 16; depth++, fiber = fiber.return) {
+      const props = fiber.pendingProps || fiber.memoizedProps;
+      if (props && props.message && typeof props.message === 'object') return {message: props.message, props};
+    }
+    return null;
+  };
+  const allRoots = history ? [...history.querySelectorAll('[data-marker="message"]')] : [];
+  const roots = allRoots.filter(el => {
+    if (el.querySelector('[data-marker="platformMessage/text"]')) return false;
+    return true;
+  });
+  let channel = null;
+  if (roots.length) {
+    const key = Object.keys(roots[0]).find(k => k.startsWith('__reactFiber'));
+    let fiber = key ? roots[0][key] : null;
+    for (let depth = 0; fiber && depth < 40; depth++, fiber = fiber.return) {
+      const props = fiber.pendingProps || fiber.memoizedProps;
+      if (props && props.channel && typeof props.channel === 'object') { channel = props.channel; break; }
+    }
+  }
+  const users = channel && Array.isArray(channel.users) ? channel.users : [];
+  const owners = users.filter(user => norm(user && user.name) === norm(arg.expectedAccountName));
+  const ownerId = owners.length === 1 ? String(owners[0].id) : '';
+  let canLoadMore;
+  if (roots.length) {
+    const key = Object.keys(roots[0]).find(k => k.startsWith('__reactFiber'));
+    let fiber = key ? roots[0][key] : null;
+    for (let depth = 0; fiber && depth < 40; depth++, fiber = fiber.return) {
+      const props = fiber.pendingProps || fiber.memoizedProps;
+      if (props && typeof props.canLoadMore === 'boolean') { canLoadMore = props.canLoadMore; break; }
+    }
+  }
+  const windowRoots = roots.length > 50 ? roots.slice(-50) : roots;
+  const messages = windowRoots.map(el => {
+    const source = el.querySelector('[data-marker="platformMessage/text"]') ? 'platformMessage/text' : '';
+    const found = messageFor(el);
+    if (!found) return {kind: 'unknown'};
+    const message = found.message;
+    const senderId = String(message.fromUid || '');
+    const direction = senderId && senderId === ownerId ? 'out'
+      : senderId && users.some(user => String(user && user.id) === senderId) ? 'in' : '';
+    const side = String(el.className || '').split(/\s+/).some(value => value.startsWith('left-')) ? 'left'
+      : String(el.className || '').split(/\s+/).some(value => value.startsWith('right-')) ? 'right' : '';
+    const textNode = el.querySelector('[data-marker="messageText"]');
+    const rawCreated = Number(message.created);
+    let createdMs = rawCreated < 1000000000000 ? rawCreated * 1000 : rawCreated;
+    if (rawCreated >= 100000000000000) {
+      // Some rendered Avito message objects use a finer-grained tick scale.
+      // Accept that only when exactly one candidate matches this message's
+      // visible <time datetime> value; magnitude alone is not evidence.
+      const uiTime = el.querySelector('time[datetime]');
+      const uiMillis = uiTime ? Date.parse(uiTime.getAttribute('datetime') || '') : NaN;
+      const candidates = [rawCreated, rawCreated / 1000, rawCreated / 10000, rawCreated / 1e6]
+        .filter(value => Number.isFinite(value) && value >= 946684800000 && value <= Date.now() + 86400000);
+      const matched = Number.isFinite(uiMillis)
+        ? candidates.filter(value => Math.abs(value - uiMillis) <= 120000) : [];
+      createdMs = matched.length === 1 ? matched[0] : NaN;
+    }
+    const at = Number.isFinite(rawCreated) && Number.isFinite(createdMs)
+      ? new Date(createdMs).toISOString() : '';
+    return {
+      kind: source ? 'platform_system' : message.isDeleted === true ? 'deleted'
+        : message.type === 'text' ? 'conversation' : 'unsupported',
+      source_marker: source,
+      message_id: typeof message.id === 'string' ? message.id : '',
+      direction,
+      side,
+      text: textNode ? (textNode.innerText || textNode.textContent || '').trim() : '',
+      at,
+      channel_matches: String(message.channelId || '') === (route ? decodeURIComponent(route[1]) : ''),
+      direction_side_matches: (direction === 'out' && side === 'right') || (direction === 'in' && side === 'left'),
+      deleted: message.isDeleted === true,
+    };
+  });
+  const item = marker('header/itemLink');
+  const listingTitle = item ? ((item.innerText || '').trim().split(/\r?\n/)[0] || '').trim() : '';
+  const now = Date.now();
+  const timestampsValid = messages.every(message => {
+    if (message.kind === 'platform_system') return true;
+    const time = Date.parse(message.at);
+    return Number.isFinite(time) && time >= 946684800000 && time <= now + 86400000;
+  });
+  const timedMessages = messages.filter(message => message.kind !== 'platform_system');
+  const monotonic = timedMessages.every((message, index) => index === 0 ||
+    Date.parse(timedMessages[index - 1].at) <= Date.parse(message.at));
+  const boundedWindowVerified = roots.length > 0
+    && (roots.length >= 50 || canLoadMore === false)
+    && roots.length === messages.length && users.length === 2 && owners.length === 1
+    && messages.every(message => message.kind === 'platform_system'
+      ? message.source_marker === 'platformMessage/text'
+      : message.kind === 'deleted'
+        ? !message.source_marker && message.deleted && message.channel_matches && message.direction
+          && message.direction_side_matches && message.message_id
+        : message.kind === 'conversation' && message.channel_matches && message.direction
+          && message.direction_side_matches && !message.deleted && message.message_id && message.text)
+    && new Set(messages.filter(message => ['conversation', 'deleted'].includes(message.kind)).map(message => message.message_id)).size
+      === messages.filter(message => ['conversation', 'deleted'].includes(message.kind)).length
+    && timestampsValid && monotonic;
+  const coverageFailureCodes = [];
+  if (!(roots.length >= 50 || canLoadMore === false)) coverageFailureCodes.push('short_window_with_more_or_unknown_history');
+  if (roots.length !== messages.length) coverageFailureCodes.push('message_root_count_mismatch');
+  if (users.length !== 2) coverageFailureCodes.push('participant_count_mismatch');
+  if (owners.length !== 1) coverageFailureCodes.push('owner_identity_mismatch');
+  if (messages.some(message => message.kind === 'unknown')) coverageFailureCodes.push('unknown_event');
+  if (messages.some(message => message.kind === 'unsupported')) coverageFailureCodes.push('unsupported_event');
+  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && !message.channel_matches)) coverageFailureCodes.push('channel_identity_mismatch');
+  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && !message.direction)) coverageFailureCodes.push('direction_unverified');
+  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && !message.direction_side_matches)) coverageFailureCodes.push('message_side_mismatch');
+  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && message.direction === 'in' && message.side === 'right')) coverageFailureCodes.push('incoming_on_right');
+  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && message.direction === 'out' && message.side === 'left')) coverageFailureCodes.push('outgoing_on_left');
+  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && !message.side)) coverageFailureCodes.push('message_side_unrecognized');
+  if (messages.some(message => message.kind === 'conversation' && (!message.message_id || !message.text))) coverageFailureCodes.push('missing_message_identity_or_text');
+  if (new Set(messages.filter(message => ['conversation', 'deleted'].includes(message.kind)).map(message => message.message_id)).size
+      !== messages.filter(message => ['conversation', 'deleted'].includes(message.kind)).length) coverageFailureCodes.push('duplicate_message_id');
+  if (!timestampsValid) coverageFailureCodes.push('timestamp_invalid');
+  if (!monotonic) coverageFailureCodes.push('message_order_invalid');
+  return {
+    origin: location.origin, path, chat_id: route ? decodeURIComponent(route[1]) : '',
+    login_required: login, captcha,
+    account_verified: !!arg.expectedAccountName && !!profile && norm(profile.innerText) === norm(arg.expectedAccountName),
+    loading: [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"],[data-marker*="loading" i]')].some(visible),
+    history_loaded: !!history,
+    listing_title: listingTitle,
+    listing_id: arg.listingId,
+    root_count: windowRoots.length,
+    can_load_more: canLoadMore,
+    bounded_window_verified: boundedWindowVerified,
+    coverage_failure_codes: coverageFailureCodes,
+    messages,
+  };
+}"""
+
+
 _LIVE_SNAPSHOT_JS = r"""(expectedAccountName) => {
   const visible = (el) => {
     if (!el) return false;
@@ -279,13 +524,26 @@ _LIVE_SNAPSHOT_JS = r"""(expectedAccountName) => {
 
 
 class LiveCDPReader:
-    """Read-only live adapter; currently fails closed on Avito's DOM contract."""
+    """Read a bounded, exact-route conversation window from the owner browser."""
 
-    def __init__(self, url: str, expected_account_name: str | None = None):
+    def __init__(
+        self, url: str, expected_account_name: str | None = None,
+        listings: dict | None = None, chat_handler=None, max_dialogs: int = 50,
+        max_list_rows: int = 50,
+    ):
         self.url = cdp_endpoint(url)
         self.expected_account_name = (
             expected_account_name.strip() if expected_account_name else ""
         )
+        self.listings = listings or {}
+        self.chat_handler = chat_handler
+        if type(max_dialogs) is not int or not 1 <= max_dialogs <= 50:
+            raise ValueError("max_dialogs must be between 1 and 50")
+        if type(max_list_rows) is not int or not 1 <= max_list_rows <= 50:
+            raise ValueError("max_list_rows must be between 1 and 50")
+        self.max_dialogs = max_dialogs
+        self.max_list_rows = max_list_rows
+        self.last_scan_stats: dict[str, int] = {}
 
     async def probe(self) -> dict[str, object]:
         try:
@@ -348,16 +606,255 @@ class LiveCDPReader:
                         "Open the Avito messenger inbox in the authorized Chrome tab first."
                     )
                 try:
-                    snapshot = await page.evaluate(
-                        _LIVE_SNAPSHOT_JS, self.expected_account_name
-                    )
+                    if _CHANNEL_PATH.fullmatch(parsed.path):
+                        snapshot = await self._thread_snapshot(page, "")
+                        listing = self._route_for_title(snapshot.get("listing_title", ""))
+                        if listing is None:
+                            raise ReconRequired("The open conversation has no unique enabled Slovak listing route.")
+                        snapshot["listing_id"] = listing.id
+                        from .dialog_routing import normalize_listing_title
+                        if normalize_listing_title(snapshot.get("listing_title", "")) not in {
+                            normalize_listing_title(title) for title in (listing.name, *listing.aliases)
+                        }:
+                            raise ReconRequired("The conversation header changed after route verification.")
+                        return [normalize_live_thread(snapshot)]
+                    return await self._read_routed_threads(page)
                 except PlaywrightError:
                     raise ReconRequired(
                         "The messenger DOM could not be inspected; no snapshot was ingested."
                     ) from None
-                return normalize_live_snapshot(snapshot)
             finally:
                 await browser.close()
+
+    def _route_for_title(self, title: str):
+        from .dialog_routing import matching_listings_for_title
+
+        matches = matching_listings_for_title(self.listings, title)
+        if len(matches) != 1:
+            return None
+        listing = matches[0]
+        return listing if listing.enabled and listing.language == "sk" else None
+
+    async def _read_routed_threads(self, page) -> list[Chat]:
+        """Walk the virtualized inbox and open only exact enabled Slovak routes."""
+        from .dialog_routing import _MARK_ROUTE_TARGET_JS
+
+        try:
+            from playwright.async_api import Error as PlaywrightError
+        except ImportError as exc:
+            raise RuntimeError("Install optional browser dependency: pip install -e '.[browser]'") from exc
+
+        # Verify the inbox before any click. We deliberately scan the list by
+        # normal page scrolling because its rows are virtualized in the DOM.
+        state = await page.evaluate(_LIVE_SNAPSHOT_JS, self.expected_account_name)
+        if state.get("account_verified") is not True:
+            raise HumanRequired("The visible Avito profile does not match the configured account.")
+        if state.get("login_required") or state.get("captcha"):
+            raise HumanRequired("Avito requires manual login or security verification.")
+        if (
+            state.get("origin") != "https://www.avito.ru"
+            or state.get("path") != "/profile/messenger"
+            or state.get("inbox_loaded") is not True
+            or state.get("filter_known") is not True
+            or state.get("filtered") is True
+        ):
+            raise ReconRequired("The Avito inbox is not fully loaded or has an active filter.")
+
+        await page.evaluate("() => window.scrollTo({top: 0, behavior: 'instant'})")
+        await page.wait_for_timeout(250)
+        results: dict[str, Chat] = {}
+        routed_any = False
+        stable_bottom_passes = 0
+        scan_steps = 0
+        observed_row_ids: set[str] = set()
+        eligible_row_ids: set[str] = set()
+        attempted_dialog_ids: set[str] = set()
+        unverified_threads = 0
+        unverified_reasons: dict[str, int] = {}
+        row_budget_reached = False
+        for _ in range(120):
+            scan_steps += 1
+            rows = await page.evaluate(r"""() => [...document.querySelectorAll('[data-marker="channels/channelLink"]')]
+              .map(link => {
+                const path = new URL(link.getAttribute('href') || '', location.href).pathname;
+                const match = path.match(/^\/profile\/messenger\/channel\/([^/?#]+)\/?$/);
+                const row = link.querySelector('[data-marker="channels/channel"]') || link;
+                return {
+                  id: match ? match[1] : '',
+                  rowId: row.getAttribute('data-id') || '',
+                  title: link.querySelector('[data-marker="channels/item-title"]')?.innerText?.replace(/\s+/g, ' ').trim() || '',
+                };
+              }).filter(row => row.id && row.rowId === row.id && row.title)""")
+            for row in rows:
+                if row["id"] not in observed_row_ids:
+                    if len(observed_row_ids) >= self.max_list_rows:
+                        row_budget_reached = True
+                        break
+                    observed_row_ids.add(row["id"])
+                listing = self._route_for_title(row["title"])
+                if listing is None:
+                    continue
+                eligible_row_ids.add(row["id"])
+                if row["id"] in attempted_dialog_ids:
+                    continue
+                if len(attempted_dialog_ids) >= self.max_dialogs:
+                    break
+                attempted_dialog_ids.add(row["id"])
+                routed_any = True
+                target_state = await page.evaluate(
+                    _MARK_ROUTE_TARGET_JS,
+                    {"chatId": row["id"], "expectedAccountName": self.expected_account_name},
+                )
+                if target_state.get("status") != "ready":
+                    raise ReconRequired("A routed Slovak conversation row changed before it could be opened.")
+                target = page.locator('[data-avito-worker-route-target="selected"]')
+                if await target.count() != 1:
+                    raise ReconRequired("The selected Slovak conversation row is ambiguous.")
+                stage = "click"
+                try:
+                    await target.click(timeout=5000)
+                    stage = "wait_for_thread"
+                    await page.wait_for_function(
+                        """(id) => location.origin === 'https://www.avito.ru' &&
+                        location.pathname === '/profile/messenger/channel/' + id &&
+                        !!document.querySelector('[data-marker="messagesHistory/list"]')""",
+                        arg=row["id"], timeout=15000,
+                    )
+                    stage = "read_thread"
+                    snapshot = await self._thread_snapshot(page, listing.id)
+                    from .dialog_routing import normalize_listing_title
+                    if normalize_listing_title(snapshot.get("listing_title", "")) not in {
+                        normalize_listing_title(title) for title in (listing.name, *listing.aliases)
+                    }:
+                        raise ReconRequired("The selected conversation header does not match its exact listing route.")
+                    chat = normalize_live_thread(snapshot)
+                    results[row["id"]] = chat
+                    if self.chat_handler is not None:
+                        await self.chat_handler(page, chat, listing)
+                except ReconRequired as exc:
+                    # Keep scanning other exact routes, but never pass this
+                    # conversation to ingestion, generation, or the sender.
+                    unverified_threads += 1
+                    reason = str(exc)
+                    unverified_reasons[reason] = unverified_reasons.get(reason, 0) + 1
+                except PlaywrightError:
+                    raise ReconRequired(
+                        "A routed Slovak conversation failed during "
+                        f"{stage}; no partial messages were returned."
+                    ) from None
+                finally:
+                    if _CHANNEL_PATH.fullmatch(urlparse(page.url).path):
+                        try:
+                            await page.go_back(wait_until="domcontentloaded")
+                            await page.wait_for_function(
+                                "location.origin === 'https://www.avito.ru' && location.pathname === '/profile/messenger' && !!document.querySelector('[data-marker=\"channels/list\"]')",
+                                timeout=12000,
+                            )
+                        except PlaywrightError:
+                            raise ReconRequired("Could not return to the verified inbox after reading a conversation.") from None
+            if row_budget_reached or len(observed_row_ids) >= self.max_list_rows:
+                row_budget_reached = True
+                break
+            if len(attempted_dialog_ids) >= self.max_dialogs:
+                break
+            metrics = await page.evaluate(
+                "() => ({y: window.scrollY, height: document.documentElement.scrollHeight, viewport: innerHeight})"
+            )
+            if metrics["y"] + metrics["viewport"] >= metrics["height"] - 5:
+                stable_bottom_passes += 1
+                if stable_bottom_passes >= 2:
+                    break
+                await page.wait_for_timeout(250)
+            else:
+                stable_bottom_passes = 0
+                await page.evaluate(
+                    "() => window.scrollBy({top: Math.max(300, innerHeight * 0.8), left: 0, behavior: 'instant'})"
+                )
+                await page.wait_for_timeout(250)
+        else:
+            raise ReconRequired("The virtualized inbox did not reach a stable bottom within the scan limit.")
+
+        self.last_scan_stats = {
+            "scroll_steps": scan_steps,
+            "unique_rows_seen": len(observed_row_ids),
+            "eligible_slovak_rows_seen": len(eligible_row_ids),
+            "dialogs_attempted": len(attempted_dialog_ids),
+            "routed_threads_read": len(results),
+            "unverified_threads": unverified_threads,
+            "unverified_reasons": unverified_reasons,
+            "max_list_rows": self.max_list_rows,
+            "row_budget_reached": row_budget_reached,
+        }
+
+        if not routed_any:
+            # A bounded, verified scan with no matching Slovak rows is a valid
+            # no-op; the caller must not interpret it as global inbox emptiness.
+            return []
+        if not results:
+            raise ReconRequired("No exact Slovak conversation route passed message verification.")
+        if unverified_threads:
+            import logging
+
+            logging.getLogger("avito_worker.reader").warning(
+                "routed_thread_verification_failed count=%d reasons=%s",
+                unverified_threads, unverified_reasons,
+            )
+        return list(results.values())
+
+    async def _thread_snapshot(self, page, listing_id: str) -> dict[str, Any]:
+        """Load only enough older history to prove a recent window of at most 50."""
+        try:
+            from playwright.async_api import Error as PlaywrightError
+        except ImportError as exc:
+            raise RuntimeError("Install optional browser dependency: pip install -e '.[browser]'") from exc
+        arg = {"expectedAccountName": self.expected_account_name, "listingId": listing_id}
+        snapshot: dict[str, Any] = {}
+        previous_count = -1
+        stagnant_passes = 0
+        for _ in range(12):
+            for attempt in range(4):
+                try:
+                    snapshot = await page.evaluate(_LIVE_THREAD_JS, arg)
+                    break
+                except PlaywrightError as exc:
+                    if attempt == 3:
+                        reason = str(exc).lower()
+                        category = (
+                            "context_replaced" if "execution context was destroyed" in reason
+                            else "frame_detached" if "frame was detached" in reason
+                            else "target_closed" if "target closed" in reason
+                            else "browser_read_error"
+                        )
+                        raise ReconRequired(
+                            "The conversation DOM kept changing during a read-only "
+                            f"snapshot ({category})."
+                        ) from None
+                    await page.wait_for_timeout(350)
+            if snapshot.get("bounded_window_verified") is True:
+                return snapshot
+            count = snapshot.get("root_count", 0)
+            # Avito mounts the history container before its messages arrive.
+            # Do not mistake this transient state for an empty conversation.
+            if count == 0 and snapshot.get("history_loaded") is True:
+                await page.wait_for_timeout(350)
+                continue
+            if type(count) is not int or count < 0 or count >= 50:
+                return snapshot
+            if snapshot.get("can_load_more") is not True:
+                return snapshot
+            if count <= previous_count:
+                stagnant_passes += 1
+            else:
+                stagnant_passes = 0
+            if stagnant_passes >= 2:
+                return snapshot
+            previous_count = count
+            history = page.locator('[data-marker="messagesHistory/list"]')
+            if await history.count() != 1:
+                return snapshot
+            await history.evaluate("el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll', {bubbles:true})); }")
+            await page.wait_for_timeout(350)
+        return snapshot
 
 
 # Preserve the CLI's established import while exposing the explicit adapter name.

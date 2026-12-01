@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, patch
+
+from avito_worker.autonomous import make_chat_handler
+from avito_worker.autonomous_sender import validate_generated_body
+from avito_worker.guards import OperationBlocked
+from avito_worker.listing_config import Listing
+from avito_worker.models import Chat, Message
+from avito_worker.store import Store
+
+
+class GeneratedMessageGuardTests(unittest.TestCase):
+    def test_slavic_output_guard_rejects_russian_and_multiple_ctas(self):
+        with self.assertRaisesRegex(OperationBlocked, "Cyrillic"):
+            validate_generated_body("Спасибо, напишите удобное время.", kind="reply")
+        with self.assertRaisesRegex(OperationBlocked, "combines scheduling and contact"):
+            validate_generated_body(
+                "Kedy vám vyhovuje termín? Môžete mi poslať aj Telegram.", kind="reply"
+            )
+
+    def test_slavic_output_guard_rejects_non_slovak_latin_text(self):
+        for body in (
+            "Thank you. Please tell me when you are available.",
+            "Můžete mi napsat, kdy se vám to hodí?",
+        ):
+            with self.subTest(body=body), self.assertRaises(OperationBlocked):
+                validate_generated_body(body, kind="reply")
+
+    def test_followup_guard_rejects_closing_instead_of_selling(self):
+        with self.assertRaisesRegex(OperationBlocked, "close it"):
+            validate_generated_body(
+                "Ak sa rozhodnete skúsiť, nebudem vás viac rušiť.", kind="followup"
+            )
+        validate_generated_body(
+            "Skúšobná hodina je bezplatná. Kedy vám vyhovuje pokračovať?",
+            kind="followup",
+        )
+
+
+class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unknown_send_can_only_be_reconciled_once_with_stable_visible_id(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = Store(Path(temp_dir) / "worker.sqlite3")
+            try:
+                chat = Chat(
+                    chat_id="reconcile-chat", title="Slovak", listing_id="listing",
+                    messages=(Message(
+                        "source-inbound", "in", "A customer message",
+                        "2026-11-30T10:00:00+01:00",
+                    ),),
+                )
+                store.ingest([chat], bootstrap=True)
+                item = store.reserve_autonomous_send(
+                    chat_id=chat.chat_id, source_message_id="source-inbound",
+                    kind="reply", body="A prepared reply",
+                )
+                self.assertTrue(store.begin_autonomous_send(int(item["id"])))
+                self.assertTrue(store.finish_autonomous_send(int(item["id"]), confirmed=False))
+                self.assertTrue(store.reconcile_unknown_autonomous_send(
+                    int(item["id"]), sent_message_id="stable-visible-outbound",
+                ))
+                self.assertFalse(store.reconcile_unknown_autonomous_send(
+                    int(item["id"]), sent_message_id="different-id",
+                ))
+                saved = store.db.execute(
+                    "SELECT status,sent_message_id FROM autonomous_outbox WHERE id=?",
+                    (item["id"],),
+                ).fetchone()
+                self.assertEqual(saved, ("sent", "stable-visible-outbound"))
+            finally:
+                store.close()
+
+    async def test_bootstrapped_inbound_snapshot_is_never_replied_to(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = Store(Path(temp_dir) / "worker.sqlite3")
+            try:
+                listing = Listing(
+                    id="slovak-listing", name="Slovak", language="sk",
+                    humanizer_profile="default", enabled=True,
+                    timezone="Europe/Bratislava",
+                )
+                chat = Chat(
+                    chat_id="stable-channel-id", title="Slovak",
+                    listing_id=listing.id,
+                    messages=(Message(
+                        "stable-inbound-id", "in", "A historical customer message",
+                        "2026-11-30T10:00:00+01:00",
+                    ),),
+                )
+                store.ingest([chat], bootstrap=True)
+                handler, counts = make_chat_handler(
+                    store=store, listings={listing.id: listing}, provider=object(),
+                    expected_account_name="Owner",
+                )
+
+                class Page:
+                    async def evaluate(self, *_args, **_kwargs):
+                        raise AssertionError("historical bootstrap must not reach the sender")
+
+                await handler(Page(), chat, listing)
+                self.assertEqual(counts["replies_sent"], 0)
+                self.assertEqual(counts["errors"], 0)
+                self.assertIsNone(store.autonomous_send_item(
+                    chat_id=chat.chat_id,
+                    source_message_id=chat.messages[-1].message_id,
+                    kind="reply",
+                ))
+            finally:
+                store.close()
+
+    async def test_post_bootstrap_inbound_retries_generation_after_provider_failure(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = Store(Path(temp_dir) / "worker.sqlite3")
+            try:
+                store.ingest([], bootstrap=True)
+                listing = Listing(
+                    id="slovak-listing", name="Slovak", language="sk",
+                    humanizer_profile="default", enabled=True,
+                    timezone="Europe/Bratislava",
+                )
+                chat = Chat(
+                    chat_id="new-channel", title="Slovak", listing_id=listing.id,
+                    messages=(Message(
+                        "new-inbound", "in", "Dobrý deň, zaujíma ma hodina.",
+                        (datetime.now(UTC) + timedelta(seconds=2)).isoformat(),
+                    ),),
+                )
+                handler, counts = make_chat_handler(
+                    store=store, listings={listing.id: listing}, provider=object(),
+                    expected_account_name="Owner",
+                )
+                page = object()
+                with patch(
+                    "avito_worker.humanizer.generate_chat_reply",
+                    side_effect=[RuntimeError("provider unavailable"), "Dobrý deň."],
+                ) as generate, patch(
+                    "avito_worker.autonomous.send_autonomous_message",
+                    new=AsyncMock(return_value={"status": "sent"}),
+                ) as send:
+                    await handler(page, chat, listing)
+                    await handler(page, chat, listing)
+                self.assertEqual(generate.call_count, 2)
+                self.assertEqual(send.await_count, 1)
+                self.assertEqual(counts["errors"], 1)
+                self.assertEqual(counts["replies_sent"], 1)
+            finally:
+                store.close()
+
+    async def test_first_seen_pre_bootstrap_inbound_is_not_a_reply_trigger(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = Store(Path(temp_dir) / "worker.sqlite3")
+            try:
+                store.ingest([], bootstrap=True)
+                listing = Listing(
+                    id="slovak-listing", name="Slovak", language="sk",
+                    humanizer_profile="default", enabled=True,
+                    timezone="Europe/Bratislava",
+                )
+                old_message = datetime.now(UTC) - timedelta(minutes=5)
+                chat = Chat(
+                    chat_id="not-in-bootstrap-window", title="Slovak",
+                    listing_id=listing.id,
+                    messages=(Message(
+                        "first-seen-old-inbound", "in", "A pre-bootstrap message",
+                        old_message.isoformat(),
+                    ),),
+                )
+                handler, counts = make_chat_handler(
+                    store=store, listings={listing.id: listing}, provider=object(),
+                    expected_account_name="Owner",
+                )
+
+                class Page:
+                    async def evaluate(self, *_args, **_kwargs):
+                        raise AssertionError("pre-bootstrap inbound must not reach the sender")
+
+                await handler(Page(), chat, listing)
+                self.assertEqual(counts["replies_sent"], 0)
+                self.assertEqual(counts["errors"], 0)
+                self.assertIsNone(store.autonomous_send_item(
+                    chat_id=chat.chat_id,
+                    source_message_id=chat.messages[-1].message_id,
+                    kind="reply",
+                ))
+            finally:
+                store.close()
+
+    async def test_explicit_backlog_mode_handles_old_unanswered_inbound_once(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = Store(Path(temp_dir) / "worker.sqlite3")
+            try:
+                store.ingest([], bootstrap=True)
+                listing = Listing(
+                    id="slovak-listing", name="Slovak", language="sk",
+                    humanizer_profile="default", enabled=True,
+                    timezone="Europe/Bratislava",
+                )
+                chat = Chat(
+                    chat_id="old-unanswered-channel", title="Slovak", listing_id=listing.id,
+                    messages=(Message(
+                        "old-inbound", "in", "Ako prebieha hodina?",
+                        (datetime.now(UTC) - timedelta(days=2)).isoformat(),
+                    ),),
+                )
+                handler, counts = make_chat_handler(
+                    store=store, listings={listing.id: listing}, provider=object(),
+                    expected_account_name="Owner", process_existing_unanswered=True,
+                )
+                with patch(
+                    "avito_worker.humanizer.generate_chat_reply", return_value="Dobrý deň."
+                ), patch(
+                    "avito_worker.autonomous.send_autonomous_message",
+                    new=AsyncMock(return_value={"status": "sent"}),
+                ) as send:
+                    await handler(object(), chat, listing)
+                self.assertEqual(send.await_count, 1)
+                self.assertEqual(counts["replies_sent"], 1)
+            finally:
+                store.close()
+
+    async def test_username_is_blocked_before_outbox_or_ui_action(self):
+        from avito_worker.autonomous_sender import send_autonomous_message
+        from avito_worker.guards import OperationBlocked
+
+        class NeverStore:
+            def reserve_autonomous_send(self, **_kwargs):
+                raise AssertionError("username must be blocked before outbox reservation")
+
+        chat = Chat(
+            chat_id="username-check", title="Slovak", listing_id="listing",
+            messages=(Message("source", "in", "Question", "2026-11-30T10:00:00+01:00"),),
+        )
+        for body in ("Môj kontakt je @ilyaTutor", "https://t.me/ilyaTutor"):
+            with self.assertRaises(OperationBlocked):
+                await send_autonomous_message(
+                    page=object(), store=NeverStore(), chat=chat,
+                    source_message_id="source", source_direction="in", kind="reply",
+                    body=body, expected_account_name="Owner",
+                )
+
+    async def test_stale_source_is_blocked_if_a_newer_message_arrived(self):
+        from avito_worker.autonomous_sender import send_autonomous_message
+        from avito_worker.guards import ReconRequired
+
+        class NeverStore:
+            def reserve_autonomous_send(self, **_kwargs):
+                raise AssertionError("a stale source must be blocked before outbox reservation")
+
+        chat = Chat(
+            chat_id="stale-source-check", title="Slovak", listing_id="listing",
+            messages=(
+                Message("our-old-reply", "out", "Môžeme skúsiť hodinu?", "2026-11-30T10:00:00+01:00"),
+                Message("new-customer-answer", "in", "Večer mi vyhovuje.", "2026-11-30T10:10:00+01:00"),
+            ),
+        )
+        with self.assertRaisesRegex(ReconRequired, "no longer the latest"):
+            await send_autonomous_message(
+                page=object(), store=NeverStore(), chat=chat,
+                source_message_id="our-old-reply", source_direction="out",
+                kind="followup", body="Kedy vám vyhovuje skúšobná hodina?",
+                expected_account_name="Owner",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

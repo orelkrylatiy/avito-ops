@@ -41,6 +41,9 @@ _MARK_ROUTE_TARGET_JS = r"""(arg) => {
     return !!control?.checked || el.getAttribute('aria-pressed') === 'true' ||
       el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-checked') === 'true';
   });
+  document.querySelectorAll('[data-avito-worker-route-target]').forEach((el) =>
+    el.removeAttribute('data-avito-worker-route-target')
+  );
   const rows = [...document.querySelectorAll('[data-marker="channels/channelLink"]')].filter((link) => {
     const match = new URL(link.getAttribute('href') || '', location.href).pathname.match(/^\/profile\/messenger\/channel\/([^/?#]+)\/?$/);
     const row = link.querySelector('[data-marker="channels/channel"]');

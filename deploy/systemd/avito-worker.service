@@ -1,7 +1,7 @@
-# User service template for the passive foreground monitor.
-# It reads .env.local through scripts/run-worker.sh and never sends messages.
+# User service for the explicitly enabled Slovak Messenger workflow.
+# The script reads private settings from .env.local; the DB/profile lock prevents a second owner.
 [Unit]
-Description=Avito passive Messenger list observer
+Description=Avito Slovak Messenger replies and follow-ups
 After=network-online.target graphical-session.target
 StartLimitIntervalSec=600
 StartLimitBurst=5
@@ -9,7 +9,7 @@ StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/avito-ops
-ExecStart=%h/projects/avito-ops/scripts/run-worker.sh monitor
+ExecStart=%h/projects/avito-ops/scripts/run-worker.sh full
 Restart=on-failure
 RestartSec=15
 NoNewPrivileges=true

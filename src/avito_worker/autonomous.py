@@ -1,0 +1,177 @@
+"""Deterministic orchestration for the explicitly enabled Slovak account."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+
+from .autonomous_sender import send_autonomous_message
+from .guards import OperationBlocked, ReconRequired
+from .sales_engine import SalesEngine
+
+LOGGER = logging.getLogger("avito_worker.autonomous")
+
+
+def make_chat_handler(
+    *, store, listings: dict, provider, expected_account_name: str,
+    process_existing_unanswered: bool = False,
+):
+    counts = {"chats_seen": 0, "replies_sent": 0, "followups_sent": 0, "skipped": 0, "errors": 0}
+
+    async def handle(page, chat, listing):
+        counts["chats_seen"] += 1
+        if (
+            listing is None or listing.id != chat.listing_id or not listing.enabled
+            or listing.language != "sk"
+        ):
+            counts["skipped"] += 1
+            return
+        latest = None
+        try:
+            # Repeated snapshots are expected. The stable source timestamp
+            # below excludes historical events, while the durable outbox makes
+            # retries safe after provider failures and prevents a second send.
+            latest = chat.messages[-1] if chat.messages else None
+            store.ingest([chat])
+            store.plan_observed_followups([chat], listings)
+            latest = chat.messages[-1]
+            if latest.direction == "in" and not process_existing_unanswered:
+                bootstrap_row = store.db.execute(
+                    "SELECT value FROM meta WHERE key='bootstrapped'"
+                ).fetchone()
+                try:
+                    bootstrapped_at = datetime.fromisoformat(bootstrap_row[0])
+                    message_at = datetime.fromisoformat(latest.at)
+                    if (
+                        bootstrapped_at.tzinfo is None
+                        or bootstrapped_at.utcoffset() is None
+                        or message_at.tzinfo is None
+                        or message_at.utcoffset() is None
+                        or message_at <= bootstrapped_at
+                    ):
+                        counts["skipped"] += 1
+                        return
+                except (TypeError, ValueError, IndexError):
+                    # A first-seen inbound without a trusted post-bootstrap
+                    # timestamp is historical/ambiguous, never a send trigger.
+                    counts["skipped"] += 1
+                    return
+            state = store.load_sales_state(chat_id=chat.chat_id, listing_id=listing.id)
+            history = [
+                ("user" if message.direction == "in" else "assistant", message.text)
+                for message in chat.messages
+            ]
+            engine = SalesEngine()
+
+            if latest.direction == "in":
+                kind = "reply"
+                source_id = latest.message_id
+                existing = store.autonomous_send_item(
+                    chat_id=chat.chat_id, source_message_id=source_id, kind=kind,
+                )
+                if existing and existing["status"] != "pending":
+                    counts["skipped"] += 1
+                    return
+                plan = engine.plan_reply(listing, state, latest_message=latest.text)
+                if not plan.allowed:
+                    counts["skipped"] += 1
+                    LOGGER.info("autonomous_reply_skipped reason=%s", plan.block_reason)
+                    return
+                if existing:
+                    body = str(existing["body"])
+                else:
+                    from .humanizer import generate_chat_reply
+
+                    body = generate_chat_reply(listing, history, provider, state)
+            else:
+                kind = "followup"
+                source_id = latest.message_id
+                due = store.db.execute(
+                    "SELECT 1 FROM followup_plans WHERE chat_id=? AND outbound_message_id=? "
+                    "AND listing_id=? AND status='pending' AND scheduled_at_utc<=?",
+                    (chat.chat_id, source_id, listing.id, datetime.now(UTC).isoformat()),
+                ).fetchone()
+                if not due:
+                    counts["skipped"] += 1
+                    return
+                existing = store.autonomous_send_item(
+                    chat_id=chat.chat_id, source_message_id=source_id, kind=kind,
+                )
+                if existing and existing["status"] != "pending":
+                    store.finish_followup_plan(chat.chat_id, source_id)
+                    counts["skipped"] += 1
+                    return
+                plan = engine.plan_followup(listing, state, history)
+                if not plan.allowed:
+                    store.finish_followup_plan(chat.chat_id, source_id)
+                    counts["skipped"] += 1
+                    LOGGER.info("autonomous_followup_skipped reason=%s", plan.block_reason)
+                    return
+                if existing:
+                    body = str(existing["body"])
+                else:
+                    from .humanizer import generate_followup
+
+                    body = generate_followup(listing, history, provider, state)
+
+            result = await send_autonomous_message(
+                page=page, store=store, chat=chat,
+                source_message_id=source_id,
+                source_direction=latest.direction,
+                kind=kind,
+                body=body,
+                expected_account_name=expected_account_name,
+            )
+            if kind == "followup":
+                store.finish_followup_plan(chat.chat_id, source_id)
+            if result.get("status") == "sent":
+                counts["replies_sent" if kind == "reply" else "followups_sent"] += 1
+            else:
+                counts["skipped"] += 1
+        except Exception as exc:
+            counts["errors"] += 1
+            # Never log message bodies, channel IDs, provider output or exceptions
+            # that may include customer text or credentials.
+            if isinstance(exc, (ReconRequired, OperationBlocked)):
+                LOGGER.error(
+                    "autonomous_chat_error type=%s reason=%s",
+                    type(exc).__name__, str(exc),
+                )
+            elif getattr(exc, "issues", None):
+                issue_codes = [
+                    str(getattr(issue, "code", "unknown")) for issue in exc.issues
+                ]
+                LOGGER.error(
+                    "autonomous_chat_error type=%s issue_codes=%s",
+                    type(exc).__name__, ",".join(issue_codes),
+                )
+            elif type(exc).__name__ == "ProviderExecutionError":
+                snapshot_fn = getattr(provider, "generation_snapshot", None)
+                snapshot = snapshot_fn() if callable(snapshot_fn) else {}
+                failures = snapshot.get("provider_errors", []) if isinstance(snapshot, dict) else []
+                LOGGER.error(
+                    "autonomous_chat_error type=ProviderExecutionError provider_failures=%s",
+                    ",".join(str(item) for item in failures),
+                )
+            else:
+                LOGGER.error("autonomous_chat_error type=%s", type(exc).__name__)
+            if latest is not None and latest.direction == "out":
+                attempt = store.autonomous_send_item(
+                    chat_id=chat.chat_id,
+                    source_message_id=latest.message_id,
+                    kind="followup",
+                )
+                # Provider/formatting failures leave the due plan pending for
+                # the next poll. Close it only when the one-click attempt has
+                # moved out of pending (sent, cancelled, or unknown).
+                if attempt and attempt["status"] != "pending":
+                    store.finish_followup_plan(chat.chat_id, latest.message_id)
+
+    return handle, counts
+
+
+def create_provider():
+    """Use the configured Humanizer provider chain without exposing its secrets."""
+    from humanizer_framework import default_provider
+
+    return default_provider()

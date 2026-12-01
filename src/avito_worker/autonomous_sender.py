@@ -1,0 +1,277 @@
+"""One-click, durable sender for the owner's explicitly enabled Slovak route."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+
+from .guards import HumanRequired, OperationBlocked, ReconRequired
+from .sender import _SEND_UI_SNAPSHOT_JS, normalize_send_ui_snapshot
+from .store import Store
+
+LOGGER = logging.getLogger("avito_worker.autonomous_sender")
+
+_SOURCE_CHECK_JS = r"""(arg) => {
+  const norm = value => String(value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  const route = location.pathname.match(/^\/profile\/messenger\/channel\/([^/?#]+)\/?$/);
+  const profile = [...document.querySelectorAll('[data-marker]')]
+    .find(el => el.getAttribute('data-marker') === 'osp-sidebar/tools/profile/name');
+  // Explicit Avito platform/system rows may be rendered after the last user
+  // message. The reader already validates and discards these by marker, so use
+  // the same definition of the latest conversational message during send checks.
+  const allRoots = [...document.querySelectorAll('[data-marker="message"]')];
+  const messageFor = el => {
+    const key = Object.keys(el).find(name => name.startsWith('__reactFiber'));
+    let fiber = key ? el[key] : null;
+    for (let depth = 0; fiber && depth < 16; depth++, fiber = fiber.return) {
+      const props = fiber.pendingProps || fiber.memoizedProps;
+      if (props && props.message && typeof props.message === 'object') return props.message;
+    }
+    return null;
+  };
+  const roots = allRoots.filter(el => {
+    if (el.querySelector('[data-marker="platformMessage/text"]')) return false;
+    const message = messageFor(el);
+    return !(message && message.isDeleted === true);
+  });
+  let channel = null;
+  if (roots.length) {
+    const key = Object.keys(roots[0]).find(name => name.startsWith('__reactFiber'));
+    let fiber = key ? roots[0][key] : null;
+    for (let depth = 0; fiber && depth < 40; depth++, fiber = fiber.return) {
+      const props = fiber.pendingProps || fiber.memoizedProps;
+      if (props && props.channel && typeof props.channel === 'object') { channel = props.channel; break; }
+    }
+  }
+  const users = channel && Array.isArray(channel.users) ? channel.users : [];
+  const owners = users.filter(user => norm(user && user.name) === norm(arg.expectedAccountName));
+  const ownerId = owners.length === 1 ? String(owners[0].id) : '';
+  const messages = roots.map(el => {
+    const message = messageFor(el);
+    const text = el.querySelector('[data-marker="messageText"]');
+    return message ? {
+      id: String(message.id || ''),
+      direction: String(message.fromUid || '') === ownerId ? 'out'
+        : users.some(user => String(user && user.id) === String(message.fromUid || '')) ? 'in' : '',
+      text: text ? (text.innerText || text.textContent || '').trim() : '',
+    } : null;
+  });
+  const composer = document.querySelector('[data-avito-worker-target="composer"]');
+  const send = document.querySelector('[data-avito-worker-target="send"]');
+  const composerValue = composer
+    ? ('value' in composer ? composer.value : (composer.innerText || composer.textContent || '')) : null;
+  const matches = messages.filter(message => message && message.direction === 'out'
+    && norm(message.text) === norm(arg.body) && !arg.beforeIds.includes(message.id));
+  return {
+    targetMatches: location.origin === 'https://www.avito.ru' && route
+      && decodeURIComponent(route[1]) === arg.chatId,
+    accountVerified: !!profile && norm(profile.innerText) === norm(arg.expectedAccountName)
+      && owners.length === 1,
+    latestSourceMatches: messages.length > 0
+      && messages[messages.length - 1]?.id === arg.sourceMessageId
+      && messages[messages.length - 1]?.direction === arg.sourceDirection,
+    outgoingMatches: matches.length,
+    newMessageId: matches.length === 1 ? matches[0].id : '',
+    composerClear: !!composer && !norm(composerValue),
+    sendVisible: !!send && send.getClientRects().length > 0,
+  };
+}"""
+
+_USERNAME_OR_TELEGRAM_LINK = re.compile(
+    r"(?:@[A-Za-z0-9_]{5,}|(?:https?://)?(?:t\.me|telegram\.me)/[A-Za-z0-9_]+)",
+    re.IGNORECASE,
+)
+_SLOVAK_MARKER = re.compile(
+    r"(?:[ľĺŕäô]|ďakujem|slovenčin\w*|skúšobn\w*|môž\w*)",
+    re.IGNORECASE,
+)
+_CZECH_MARKER = re.compile(r"[ěřů]", re.IGNORECASE)
+
+_SCHEDULE_CTA = re.compile(
+    r"(?:время|времени|удобн\w*|интервал\w*|расписан\w*|слот\w*|"
+    r"kedy|termin\w*|cas\w*|hodin\w*|vyhov\w*)",
+    re.IGNORECASE,
+)
+_CONTACT_CTA = re.compile(
+    r"(?:telegram|телеграм|t\.me|ваш\w*\s+(?:ник|username)|"
+    r"свой\s+(?:телеграм|ник)|pošlite\s+(?:mi\s+)?(?:svoj\s+)?(?:telegram|nick)|"
+    r"váš\s+telegram)",
+    re.IGNORECASE,
+)
+_FOLLOWUP_CLOSURE = re.compile(
+    r"(?:не\s+буду\s+(?:больше\s+)?отвлекать|удачи\s+с\s+учениками|"
+    r"не\s+буду\s+больше\s+беспокоить|если\s+решите\s+попробовать|"
+    r"prajem\s+(?:veľa\s+)?úspech\w*|nebudem\s+(?:vás\s+)?(?:viac\s+)?rušiť|"
+    r"ak\s+sa\s+rozhodnete\s+skúsiť|veľa\s+úspechov)",
+    re.IGNORECASE,
+)
+
+
+def validate_generated_body(body: str, *, kind: str) -> None:
+    """Fail closed on wrong-language, multi-CTA, or non-sales follow-up copy."""
+    if not isinstance(body, str) or not body.strip() or len(body) > 2000:
+        raise OperationBlocked("Generated message must contain 1..2000 characters.")
+    if any("\u0400" <= char <= "\u052f" for char in body):
+        raise OperationBlocked("The configured Slovak route cannot send Cyrillic text.")
+    if kind == "followup" and _FOLLOWUP_CLOSURE.search(body):
+        raise OperationBlocked("A follow-up must continue the sales conversation, not close it.")
+    if _CZECH_MARKER.search(body):
+        raise OperationBlocked("Generated text contains a Czech-specific character.")
+    if not _SLOVAK_MARKER.search(body):
+        raise OperationBlocked("Generated text lacks a Slovak-specific language marker.")
+    if body.count("?") > 1:
+        raise OperationBlocked("Generated message contains more than one question.")
+    if _SCHEDULE_CTA.search(body) and _CONTACT_CTA.search(body):
+        raise OperationBlocked("Generated message combines scheduling and contact requests.")
+
+
+async def send_autonomous_message(
+    *, page, store: Store, chat, source_message_id: str,
+    source_direction: str, kind: str, body: str,
+    expected_account_name: str,
+) -> dict[str, str]:
+    """Send one authorized message; every clicked attempt is single-use."""
+    expected_direction = "in" if kind == "reply" else "out" if kind == "followup" else ""
+    if not expected_direction or source_direction != expected_direction:
+        raise OperationBlocked("The send candidate does not match its verified source direction.")
+    if kind not in {"reply", "followup"}:
+        raise OperationBlocked("Unsupported autonomous message kind.")
+    validate_generated_body(body, kind=kind)
+    if _USERNAME_OR_TELEGRAM_LINK.search(body):
+        raise OperationBlocked("Outgoing text may not disclose or repeat a username or Telegram profile link.")
+    if not chat.messages or chat.messages[-1].message_id != source_message_id:
+        raise ReconRequired("The source message is no longer the latest verified conversation event.")
+
+    item = store.reserve_autonomous_send(
+        chat_id=chat.chat_id, source_message_id=source_message_id,
+        kind=kind, body=body,
+    )
+    if item["status"] != "pending":
+        return {"status": str(item["status"]), "chat_id": chat.chat_id}
+
+    ui = await page.evaluate(_SEND_UI_SNAPSHOT_JS, expected_account_name)
+    normalized = normalize_send_ui_snapshot(ui, chat.chat_id)
+    if normalized["account_verified"] is not True:
+        raise HumanRequired("The visible seller account is not verified for this send.")
+    if len(normalized["composer_candidates"]) != 1 or len(normalized["send_button_candidates"]) > 1:
+        raise ReconRequired("The message composer or send button is ambiguous.")
+    before_ids = [message.message_id for message in chat.messages]
+    args = {
+        "chatId": chat.chat_id,
+        "sourceMessageId": source_message_id,
+        "sourceDirection": source_direction,
+        "expectedAccountName": expected_account_name,
+        "body": body,
+        "beforeIds": before_ids,
+    }
+    check = await page.evaluate(_SOURCE_CHECK_JS, args)
+    if not check.get("targetMatches") or not check.get("accountVerified"):
+        raise HumanRequired("The visible account or target chat changed before the click.")
+    if not check.get("latestSourceMatches"):
+        raise ReconRequired("The buyer or seller message changed during generation.")
+    if check.get("outgoingMatches"):
+        raise OperationBlocked("The exact outgoing message already appears in the thread; no retry was attempted.")
+
+    composer = page.locator('[data-avito-worker-target="composer"]')
+    if await composer.count() != 1:
+        raise ReconRequired("The visible composer changed before use.")
+    current = await composer.evaluate(
+        "el => ('value' in el ? el.value : (el.innerText || el.textContent || '')).trim()"
+    )
+    if current:
+        raise OperationBlocked("The composer contains an existing message; it was left untouched.")
+    try:
+        await composer.fill(body)
+    except Exception:
+        try:
+            await composer.fill("")
+        except Exception:
+            pass
+        raise ReconRequired("The visible message composer changed while preparing the exact draft.") from None
+    filled = await composer.evaluate(
+        "el => ('value' in el ? el.value : (el.innerText || el.textContent || '')).trim()"
+    )
+    if filled != body.strip():
+        try:
+            await composer.fill("")
+        except Exception:
+            pass
+        raise ReconRequired("The composer did not preserve the exact generated message.")
+
+    # Avito only mounts/enables its visible send control after the composer has
+    # text. Resolve it from the fresh rendered UI after filling, never by a
+    # guessed button selector or keyboard shortcut.
+    ui_after_fill = await page.evaluate(_SEND_UI_SNAPSHOT_JS, expected_account_name)
+    normalized_after_fill = normalize_send_ui_snapshot(ui_after_fill, chat.chat_id)
+    if (
+        normalized_after_fill["account_verified"] is not True
+        or len(normalized_after_fill["composer_candidates"]) != 1
+        or len(normalized_after_fill["send_button_candidates"]) != 1
+    ):
+        try:
+            await composer.fill("")
+        except Exception:
+            pass
+        raise ReconRequired("The visible send control did not resolve uniquely after filling.")
+    source_after_fill = await page.evaluate(_SOURCE_CHECK_JS, args)
+    if (
+        not source_after_fill.get("targetMatches")
+        or not source_after_fill.get("accountVerified")
+    ):
+        await composer.fill("")
+        raise HumanRequired("The visible account or target chat changed before the click.")
+    if not source_after_fill.get("latestSourceMatches"):
+        await composer.fill("")
+        raise ReconRequired("The buyer or seller message changed during generation.")
+    if source_after_fill.get("outgoingMatches"):
+        await composer.fill("")
+        raise OperationBlocked("The exact outgoing message already appears in the thread; no retry was attempted.")
+    send_button = page.locator('[data-avito-worker-target="send"]')
+    if await send_button.count() != 1 or not await send_button.is_enabled():
+        try:
+            await composer.fill("")
+        except Exception:
+            pass
+        raise ReconRequired("The visible send control changed before use.")
+    if not store.begin_autonomous_send(int(item["id"])):
+        try:
+            await composer.fill("")
+        except Exception:
+            pass
+        raise OperationBlocked("The single-use outbox item is no longer pending.")
+
+    phase = "click"
+    try:
+        await send_button.click(timeout=5000)  # one click, never retried
+        phase = "visible_confirmation"
+        verified = {}
+        for _ in range(60):
+            verified = await page.evaluate(
+                _SOURCE_CHECK_JS,
+                {**args, "sourceMessageId": "", "sourceDirection": ""},
+            )
+            if (
+                verified.get("targetMatches") is True
+                and verified.get("accountVerified") is True
+                and verified.get("outgoingMatches") == 1
+                and verified.get("newMessageId")
+            ):
+                break
+            await page.wait_for_timeout(500)
+        if verified.get("outgoingMatches") != 1 or not verified.get("newMessageId"):
+            raise RuntimeError("The sent message is not uniquely visible with a stable new ID.")
+    except asyncio.CancelledError:
+        store.finish_autonomous_send(int(item["id"]), confirmed=False)
+        raise
+    except Exception:
+        store.finish_autonomous_send(int(item["id"]), confirmed=False)
+        LOGGER.error("send_confirmation_unknown phase=%s", phase)
+        raise OperationBlocked("The send outcome is UNKNOWN. This source message will not be retried.") from None
+
+    sent_message_id = str(verified.get("newMessageId", ""))
+    if not store.finish_autonomous_send(
+        int(item["id"]), confirmed=True, sent_message_id=sent_message_id,
+    ):
+        raise OperationBlocked("The message is visible but the outbox could not be finalized; do not retry.")
+    return {"status": "sent", "chat_id": chat.chat_id, "message_id": sent_message_id}

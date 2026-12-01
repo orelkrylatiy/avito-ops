@@ -120,6 +120,25 @@ CREATE TABLE IF NOT EXISTS test_send_attempts (
     attempted_at_utc TEXT NOT NULL,
     confirmed_at_utc TEXT
 );
+CREATE TABLE IF NOT EXISTS autonomous_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('reply','followup')),
+    body TEXT NOT NULL,
+    body_sha256 TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','unknown','cancelled')),
+    created_at_utc TEXT NOT NULL,
+    attempted_at_utc TEXT,
+    confirmed_at_utc TEXT,
+    sent_message_id TEXT,
+    UNIQUE(chat_id,source_message_id,kind),
+    FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
+);
+CREATE TRIGGER IF NOT EXISTS autonomous_outbox_immutable_body
+BEFORE UPDATE OF body, body_sha256, source_sha256 ON autonomous_outbox
+BEGIN SELECT RAISE(ABORT, 'autonomous outbox body is immutable'); END;
 CREATE INDEX IF NOT EXISTS drafts_status_idx ON drafts(status, id);
 """
 
@@ -205,6 +224,16 @@ class Store:
             # Under the Store lock it is safe to conservatively mark it unknown.
             self.db.execute("UPDATE followup_outbox SET status='unknown' WHERE status='sending'")
             self.db.execute("UPDATE test_send_attempts SET status='unknown' WHERE status='sending'")
+            self.db.execute("UPDATE autonomous_outbox SET status='unknown' WHERE status='sending'")
+            autonomous_columns = {
+                row[1] for row in self.db.execute("PRAGMA table_info(autonomous_outbox)")
+            }
+            if "sent_message_id" not in autonomous_columns:
+                self.db.execute("ALTER TABLE autonomous_outbox ADD COLUMN sent_message_id TEXT")
+            if "source_sha256" not in autonomous_columns:
+                self.db.execute(
+                    "ALTER TABLE autonomous_outbox ADD COLUMN source_sha256 TEXT NOT NULL DEFAULT ''"
+                )
             self.db.commit()
         except BaseException:
             self.close()
@@ -283,6 +312,15 @@ class Store:
         if not outbound_message_id or outbound_message_id != latest_message_id:
             return False
         with self.db:
+            # One follow-up attempt per conversation, including an outcome
+            # that is still uncertain after the one permitted UI click.
+            # A later seller message must not reopen this cold-contact path.
+            if self.db.execute(
+                "SELECT 1 FROM autonomous_outbox WHERE chat_id=? AND kind='followup' "
+                "AND status IN ('sending','sent','unknown') LIMIT 1",
+                (chat_id,),
+            ).fetchone():
+                return False
             # Only one active follow-up may exist for a conversation. Different
             # outgoing message IDs must not create parallel cold-lead plans.
             if self.db.execute(
@@ -318,11 +356,12 @@ class Store:
             return cursor.rowcount == 1
 
     def plan_observed_followups(self, chats: list[Chat], listings: dict) -> int:
-        """Schedule at most one plan for a verified post-bootstrap seller reply.
+        """Schedule at most one plan for a verified unanswered seller reply.
 
         The reader must supply stable message IDs, explicit direction and
-        timezone-aware timestamps. Historical bootstrap messages are excluded.
-        This only creates a due-time plan; it never generates or sends text.
+        timezone-aware timestamps. A plan may cover an unanswered seller message
+        already present at bootstrap; uniqueness and a later buyer message prevent
+        duplicate or stale follow-ups. This only creates a due-time plan.
         """
         from .sales_engine import SalesEngine
 
@@ -335,7 +374,6 @@ class Store:
             bootstrapped_at = datetime.fromisoformat(bootstrap_row[0])
             if bootstrapped_at.tzinfo is None or bootstrapped_at.utcoffset() is None:
                 return 0
-            bootstrapped_at = bootstrapped_at.astimezone(UTC)
         except (TypeError, ValueError):
             return 0
 
@@ -348,6 +386,12 @@ class Store:
             if listing is None or listing.id != chat.listing_id:
                 continue
             outbound = chat.messages[-1]
+            if self.db.execute(
+                "SELECT 1 FROM autonomous_outbox WHERE chat_id=? AND kind='followup' "
+                "AND status IN ('sending','sent','unknown') LIMIT 1",
+                (chat.chat_id,),
+            ).fetchone():
+                continue
             row = self.db.execute(
                 "SELECT sent_at, observed_at FROM messages "
                 "WHERE chat_id=? AND message_id=? AND direction='out'",
@@ -361,7 +405,10 @@ class Store:
                 if any(value.tzinfo is None or value.utcoffset() is None
                        for value in (sent_at, observed_at)):
                     continue
-                if sent_at.astimezone(UTC) <= bootstrapped_at or observed_at.astimezone(UTC) <= bootstrapped_at:
+                # The owner explicitly enabled a one-time backlog sweep. Do not
+                # require this outbound to postdate bootstrap; the unique plan
+                # key still permits only one follow-up per seller message.
+                if observed_at.astimezone(UTC) < bootstrapped_at.astimezone(UTC):
                     continue
             except (TypeError, ValueError):
                 continue
@@ -394,6 +441,16 @@ class Store:
                 "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
                 (chat_id,),
             ).rowcount
+
+    def finish_followup_plan(self, chat_id: str, outbound_message_id: str) -> bool:
+        """Close a one-shot plan after its single attempt, including unknown outcomes."""
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? "
+                "AND outbound_message_id=? AND status='pending'",
+                (chat_id, outbound_message_id),
+            )
+        return cursor.rowcount == 1
 
     def followup_plans(self) -> list[dict[str, object]]:
         """Return metadata only, including whether a review draft exists."""
@@ -514,6 +571,105 @@ class Store:
         keys = ("attempt_id", "chat_id", "status", "created_at_utc", "attempted_at_utc", "confirmed_at_utc")
         return dict(zip(keys, row))
 
+    def reserve_autonomous_send(
+        self, *, chat_id: str, source_message_id: str, kind: str, body: str
+    ) -> dict[str, object]:
+        """Persist one immutable send body per source message before UI action."""
+        import hashlib
+
+        if kind not in {"reply", "followup"} or not body.strip() or len(body) > 2000:
+            raise ValueError("invalid autonomous send candidate")
+        source = self.db.execute(
+            "SELECT direction,text FROM messages WHERE chat_id=? AND message_id=?",
+            (chat_id, source_message_id),
+        ).fetchone()
+        expected = "in" if kind == "reply" else "out"
+        if not source or source[0] != expected:
+            raise ValueError("autonomous send source message direction does not match")
+        digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        source_digest = hashlib.sha256(source[1].encode("utf-8")).hexdigest()
+        now = utc_now()
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO autonomous_outbox"
+                "(chat_id,source_message_id,kind,body,body_sha256,source_sha256,status,created_at_utc) "
+                "VALUES (?,?,?,?,?,?,'pending',?)",
+                (chat_id, source_message_id, kind, body, digest, source_digest, now),
+            )
+        row = self.db.execute(
+            "SELECT id,chat_id,source_message_id,kind,body,body_sha256,source_sha256,status "
+            "FROM autonomous_outbox WHERE chat_id=? AND source_message_id=? AND kind=?",
+            (chat_id, source_message_id, kind),
+        ).fetchone()
+        if not row:
+            raise RuntimeError("autonomous outbox reservation was not persisted")
+        keys = ("id", "chat_id", "source_message_id", "kind", "body", "body_sha256", "source_sha256", "status")
+        item = dict(zip(keys, row))
+        if item["source_sha256"] != source_digest:
+            if item["status"] == "pending":
+                with self.db:
+                    self.db.execute(
+                        "UPDATE autonomous_outbox SET status='cancelled' WHERE id=? AND status='pending'",
+                        (item["id"],),
+                    )
+                item["status"] = "cancelled"
+            return item
+        if item["body_sha256"] != digest:
+            raise RuntimeError("an existing outbox body differs for this source message")
+        return item
+
+    def begin_autonomous_send(self, item_id: int) -> bool:
+        now = utc_now()
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE autonomous_outbox SET status='sending',attempted_at_utc=? "
+                "WHERE id=? AND status='pending'",
+                (now, item_id),
+            )
+        return cursor.rowcount == 1
+
+    def autonomous_send_item(
+        self, *, chat_id: str, source_message_id: str, kind: str
+    ) -> dict[str, object] | None:
+        row = self.db.execute(
+            "SELECT id,chat_id,source_message_id,kind,body,body_sha256,status "
+            "FROM autonomous_outbox WHERE chat_id=? AND source_message_id=? AND kind=?",
+            (chat_id, source_message_id, kind),
+        ).fetchone()
+        if not row:
+            return None
+        keys = ("id", "chat_id", "source_message_id", "kind", "body", "body_sha256", "status")
+        return dict(zip(keys, row))
+
+    def finish_autonomous_send(
+        self, item_id: int, *, confirmed: bool, sent_message_id: str | None = None
+    ) -> bool:
+        now = utc_now()
+        status = "sent" if confirmed else "unknown"
+        if confirmed and (not isinstance(sent_message_id, str) or not sent_message_id):
+            raise ValueError("a confirmed autonomous send requires its visible message ID")
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE autonomous_outbox SET status=?,confirmed_at_utc=?,sent_message_id=? "
+                "WHERE id=? AND status='sending'",
+                (status, now if confirmed else None, sent_message_id if confirmed else None, item_id),
+            )
+        return cursor.rowcount == 1
+
+    def reconcile_unknown_autonomous_send(
+        self, item_id: int, *, sent_message_id: str
+    ) -> bool:
+        """Record fresh visible evidence for a previously unknown one-click send."""
+        if not isinstance(sent_message_id, str) or not sent_message_id.strip():
+            raise ValueError("a reconciled send requires a visible stable message ID")
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE autonomous_outbox SET status='sent',confirmed_at_utc=?,sent_message_id=? "
+                "WHERE id=? AND status='unknown' AND sent_message_id IS NULL",
+                (utc_now(), sent_message_id, item_id),
+            )
+        return cursor.rowcount == 1
+
     def close(self) -> None:
         if self.db is not None:
             self.db.close()
@@ -587,6 +743,21 @@ class Store:
                             self.db.execute(
                                 "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
                                 (chat.chat_id,),
+                            )
+                    else:
+                        previous_message = self.db.execute(
+                            "SELECT text,sent_at FROM messages WHERE chat_id=? AND message_id=?",
+                            (chat.chat_id, msg.message_id),
+                        ).fetchone()
+                        if previous_message and (
+                            previous_message[0] != msg.text or previous_message[1] != msg.at
+                        ):
+                            # Preserve Avito's stable ID while refreshing an edit.
+                            # A pending reply whose source text changed is cancelled
+                            # by the outbox source digest before any UI click.
+                            self.db.execute(
+                                "UPDATE messages SET text=?,sent_at=? WHERE chat_id=? AND message_id=?",
+                                (msg.text, msg.at, chat.chat_id, msg.message_id),
                             )
                 # If our latest observed message is outbound, do not propose a reply.
                 if not bootstrap and chat.messages:

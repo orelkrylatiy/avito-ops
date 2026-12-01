@@ -417,7 +417,37 @@ class SalesEngine:
         ])
         self._offer_rules(rules, offer, state)
         self._scheduling_rules(rules, state)
-        self._contact_rules(rules, offer, state)
+        self._contact_rules(rules, offer, state, action=action)
+        if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
+            rules.append(
+                "Продолжай продажный диалог: после прямого ответа задай ровно один "
+                "короткий вопрос о цели изучения языка. Не завершай разговор формальным "
+                "пожеланием удачи и не переключай канал раньше времени."
+            )
+        if action in {"coordinate_time", "move_to_scheduling", "offer_trial"}:
+            rules.append(
+                "В этом сообщении только один следующий шаг: обсуждай пробное занятие "
+                "или удобный интервал по Москве. Не проси Telegram или другой контакт "
+                "в том же сообщении."
+            )
+        if action == "handle_price_objection":
+            rules.append(
+                "Обработай возражение по цене спокойно: признай сомнение, предложи "
+                "только разрешённый вариант из offer и задай один вопрос, который "
+                "помогает понять, подходит ли он. Не заканчивай разговор за клиента."
+            )
+        if followup:
+            rules.append(
+                "Follow-up должен коротко вернуться к одному незакрытому вопросу "
+                "или предложить один конкретный следующий шаг по истории диалога. "
+                "Не пиши благодарность за ответ, прощание, пожелание удачи, "
+                "извинение за беспокойство или что не будешь отвлекать."
+            )
+        rules.append(
+            "Пиши на языке persona.language. В одном сообщении допускается только "
+            "одна просьба или один вопрос; не соединяй выбор времени и запрос "
+            "контакта. Для этого Slovak-маршрута используй только словацкий текст."
+        )
         if state.client_refused:
             rules.append("Клиент отказался: уважай решение, не спорь и не продолжай продажу.")
         if state.followup_attempted:
@@ -514,12 +544,23 @@ class SalesEngine:
 
     @staticmethod
     def _contact_rules(
-        rules: list[str], offer: dict[str, Any], state: SalesRuntimeContext
+        rules: list[str], offer: dict[str, Any], state: SalesRuntimeContext,
+        *, action: str,
     ) -> None:
         if state.client_contact_received:
             rules.append("Контакт клиента уже получен; не запрашивай его повторно.")
         elif state.contact_requested:
             rules.append("Контакт уже запрашивали; не повторяй просьбу.")
+        elif action in {
+            "answer_and_discover_goal", "clarify_need",
+            "coordinate_time", "move_to_scheduling", "offer_trial",
+            "answer_price_question", "answer_trial_question", "handle_price_objection",
+        }:
+            rules.append(
+                "Сейчас не запрашивай внешний контакт: сначала закончи один текущий "
+                "шаг разговора в Avito. Не проси Telegram вместе с ответом по цене, "
+                "пробному занятию или расписанию."
+            )
         elif offer["contact_policy"] == "ask_client":
             rules.append(
                 f"При уместном переходе в другой канал попроси контакт клиента в {offer['contact_channel']}. "

@@ -1,48 +1,31 @@
-# Delivery milestones and current readiness
+# Worker readiness plan
 
-Last reviewed: **2026-11-30**  
-Base main reviewed: `c7e80580a86ff7fa8b5b9f8d00cd9a8e5e79ab1e`
+## Current state (2026-12-01)
 
-## Gate status
+| Area | State | Evidence / remaining work |
+| --- | --- | --- |
+| Passive list observer | Implemented | Remains list-only and does not open conversations. |
+| Slovak routed reader | Live read verified with one blocker | The first 50 inbox rows contained 17 exact enabled routes. Sixteen passed identity, direction, time, order and bounded-window checks; one has an unsupported event and remains blocked. |
+| Platform and deleted events | Filtered before model context | Explicit Avito system rows are ignored. Deleted tombstones are checked for stable identity, direction, timestamp, channel and ordering, then omitted from stored conversation history. |
+| Humanizer input | Shape inspected from a real parsed chat | `prepare()` built two system messages, seven conversation turns and the final one-message instruction. No provider call occurred during that inspection. Limit is 50 recent messages / 24,000 characters. |
+| Autonomous sender | Implemented and previously live-used; currently disabled | Durable single-use outbox and visible stable-ID confirmation exist. Wrong-language output was traced to missing Humanizer `sk` policy and fixed; first post-fix live generation is pending. Owner explicitly selected no per-message approval. |
+| Follow-up policy | Tightened | One follow-up attempt per conversation, including `sending`, `sent` and `unknown`; private delay increased from 10 minutes to 24 hours. Generated follow-ups must advance one next step. |
+| Browser isolation | Live-verified | The owner Work profile is connected through loopback CDP under a private Xvfb display. The ordinary desktop is not the browser display. |
+| Systemd worker | Active; first post-fix cycle clean with zero eligible sends | Keep unsupported route blocked; enabled Slovak routes run automatically without per-message approval per owner's instruction. |
+| Avito follow-up cleanup | Partially completed in UI | Eight extra follow-ups were removed for everyone; three were already absent from the interface; Avito did not offer deletion for three others. Historical outbox rows remain unchanged as audit evidence. |
+| VPS deployment | Not verified | Only the local Work Chrome was inspected. |
 
-| Gate | Scope | Status | Evidence / exit condition |
-| --- | --- | --- | --- |
-| G0 — scaffold | Python package, fixture CLI, SQLite store, offline tests, independent Listing Harness | **COMPLETE** | Offline workflow and GitHub Actions are green. |
-| G1 — reconnaissance | Verify live Avito UI states, message identity, author, order, timestamps, history coverage and listing association | **PARTIAL / BLOCKED** | List DOM and passive WebSocket reconnaissance are documented. Stable per-message IDs, reliable direction, timezone-bearing timestamps and complete history are still unproven. |
-| G2 — live reader | Implement verified `read_chats()`, bootstrap, idempotent polling and recovery behavior | **BLOCKED** | `CDPReader` intentionally raises `ReconRequired` for the current non-empty live inbox. No live message history is ingested. |
-| G3 — Telegram | Idempotent notification transport and delivery queue | **NOT STARTED** | No Telegram transport or credentials are configured. |
-| G4 — review-only AI drafts | Connect verified messages, listing facts and trusted state to Humanizer | **FOUNDATION ONLY** | Sales Engine, Store state and Humanizer adapter exist; `chat-synthetic` tests only a synthetic MockProvider path. No live chat reaches Humanizer and no live draft is created. |
-| G5 — production approval and sender | Per-draft approval, single-use outbox, fresh verification and visible send reconciliation | **NOT STARTED** | A separate manual `send-test` exists only for an owner-controlled `AVITO_TEST_CHAT_ID`; it is not a production sender. |
-| G6 — Listing Harness | Assisted listing preparation/edit/publication | **SEPARATE / ON DEMAND** | Run only when the owner explicitly requests an ad task. Never part of Messenger polling or lead handling; publication and paid actions still require explicit approval. |
+## Next acceptance steps
 
-## What is already implemented
+1. Verify the new Humanizer Slovak policy on the next real eligible conversation and observe the resulting automatic send through stable visible IDs.
+2. Keep the unsupported route blocked; identify its event type without exposing message content or weakening identity, direction, time or ordering checks.
+3. Keep `AVITO_CHROME_ISOLATED_DISPLAY=true`; do not run the worker against a desktop-visible Chrome profile.
 
-- SQLite message/task uniqueness, transactional ingestion, bootstrap semantics and per-chat `SalesRuntimeContext` persistence.
-- POSIX single-instance lock for a Worker database; do not bypass it.
-- Read-only CDP preflight and visible-list observer. The list observer records stable channel IDs and conservative unread candidates, not message IDs or customer-message counts.
-- Bounded listing-title routing. The route scanner reads the displayed ad title and maps only exact names/aliases; unknown, ambiguous and disabled routes remain in manual review.
-- Passive, bounded WebSocket metadata diagnostics. No stable new-message event has been established; diagnostics do not wake the reader.
-- Project-owned Sales Engine and a thin Humanizer adapter. Commercial decisions stay in Sales Engine; Humanizer generates wording only.
-- Private runtime configuration: route-only listing manifest, external per-persona JSON profiles and one shared external sales-strategy file. Real persona facts and sales copy are not stored in code or tracked repository files.
-- An allowlisted, manually typed, one-shot test sender. It records attempt state before one UI click and never retries an uncertain result.
+## Guardrails
 
-## Explicit non-capabilities
-
-- The live reader does not yet ingest a non-empty inbox.
-- List unread candidates are not proof of a new customer message; platform events can also be unread.
-- The route scanner opens a bounded number of dialogs to inspect ad titles and may mark them read. It does not read message bodies.
-- Runtime sales facts are persisted only when supplied by trusted application logic. They are not automatically extracted from live conversations.
-- Humanizer has only been exercised with synthetic conversations in the project pipeline. No production prompt, approval or send path is connected.
-- Follow-up planning/draft storage is a building block, not a running scheduler or sender.
-- The Systemd files are templates for list-only observation, are not enabled, and do not constitute a tested VPS deployment.
-
-## Next implementation order
-
-1. **Finish G1 with an owner-controlled test conversation.** Establish stable message IDs, explicit author/direction, deterministic ordering, timezone semantics, complete history behavior, system-event classification and the effect of opening a chat on unread state. Test identical messages, grouped messages, scroll/loading, refresh, edit/delete and restart.
-2. **Complete G2 only from that evidence.** Implement the reader behind the existing contract; fail closed on every unknown or partial state. Prove historical bootstrap followed by two identical polls without duplicate tasks.
-3. **Then start G3.** Add Telegram notifications with an idempotency key and privacy-minimized payloads.
-4. **Then G4.** Connect only verified conversations to review-only drafts. Keep approved listing facts separate from model-suggested conversation facts; do not add a second LLM call solely for extraction.
-5. **Then G5.** Add per-draft human approval, single-use production outbox and visible reconciliation. The test sender is not a shortcut around this gate.
-6. **Verify VPS deployment separately.** Provision a dedicated persistent Chrome profile, manual login, loopback-only CDP, private DB and restart behavior. Do not enable a timer for production message processing until G2 is accepted.
-
-Do not skip G1/G2 or manufacture message IDs from text, timestamps, list positions or DOM order. If the UI does not expose a stable identity, keep the production reader blocked and report the evidence gap.
+- One process owns the configured browser profile and SQLite POSIX lock.
+- Only exact enabled Slovak routes are eligible until the owner changes the approved scope.
+- Historical bootstrap is context only; it is never a new reply trigger.
+- Never infer stable IDs or direction from text, preview, row order or timestamps.
+- Never retry a send after a click or uncertain outcome.
+- No mass messaging, non-Slovak routes, listing publication, paid action or unsupported business claims.

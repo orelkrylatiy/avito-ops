@@ -35,9 +35,9 @@ If any check fails, raise a typed error and do not advance ingestion checkpoint.
 
 No side effects on the website are required for fixture ingestion.
 
-## Draft and outbound lifecycle (future)
+## Draft and outbound lifecycle
 
-`needs_review -> approved -> sending -> sent`, or `rejected`. Any uncertainty after an outbound click results in `unknown`; reconciliation happens through fresh on-screen outbound evidence before any further action. Manual approval is explicit per message and per body (changing text invalidates approval). No auto-followups in the first version.
+Review-only drafts use `needs_review` and never send. For explicitly enabled Slovak routes, the owner has selected autonomous sending without per-message approval. The production outbox reserves one immutable body per source message, changes to `sending` before a single UI click, then requires fresh visible evidence with a stable outgoing message ID to mark `sent`. Any uncertainty after click becomes `unknown` and is never retried. Follow-up policy allows at most one attempt per conversation.
 
 An agent must **not** set `sent` merely because a DOM button was clicked or because a network call returned HTTP 200.
 
@@ -65,7 +65,7 @@ Separate `harness/example.manifest.json` and `skills/avito-card-creation/SKILL.m
 
 
 
-## Sales Engine and Humanizer contract (offline-only)
+## Sales Engine and Humanizer contract (implementation status: live verification pending)
 
 ### Private listing and persona configuration
 
@@ -168,15 +168,14 @@ The shared private sales strategy and selected persona instructions are included
 in the SalesPlan's trusted business rules, not embedded into the bounded JSON
 context. The adapter forwards those rules without making business decisions.
 
-**History limit:** the pinned Humanizer Framework currently forwards at most the
-last 8 messages / 5,000 characters to the provider and clips JSON context to
-3,500 characters. Passing a longer list to `CommunicationRequest` does not mean
-the provider sees the entire history. Project-owned state must preserve critical
-facts before live generation is enabled.
+**History limit:** autonomous mode configures the Humanizer Framework to forward
+at most 50 recent messages / 24,000 characters. This does not claim complete
+thread history; the browser must first verify the bounded ordered window.
 
-This contract is currently offline-only. `chat-synthetic` uses synthetic
-fixtures and MockProvider. It does not read live chats, invoke an external model,
-send messages or unlock G4.
+The synthetic command remains an offline check. Live verification on 2026-12-01
+passed 16 of 17 enabled Slovak dialogs and confirmed live sends through visible
+stable outgoing IDs. One unsupported/deleted recent event still blocks its chat;
+fixture results alone do not establish coverage for that dialog or VPS use.
 
 ## Conversation facts and memory updates (planned, not implemented)
 

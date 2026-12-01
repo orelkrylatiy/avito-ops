@@ -75,9 +75,12 @@ prices, discounts, availability, booking, opt-out or follow-up eligibility.
 
 ## Sending and money
 
-No production AI replies or follow-ups until verified ingestion, single-use
-outbox, per-message human approval, visible-send evidence and unknown-outcome
-reconciliation are implemented and tested. Never blindly retry an uncertain send.
+Production AI replies and follow-ups are allowed only for explicitly enabled
+routes after verified ingestion, a durable single-use outbox, visible-send
+evidence and unknown-outcome reconciliation are implemented and tested. The owner
+has explicitly selected autonomous sending without per-message approval for the
+enabled Slovak route. Never blindly retry an uncertain send; unsupported events,
+unverified routes, language violations and ambiguous outcomes must fail closed.
 The manual send-test is only for an owner-controlled AVITO_TEST_CHAT_ID,
 owner-entered text and explicit full-ID confirmation; it is not production send.
 

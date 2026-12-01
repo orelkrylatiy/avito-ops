@@ -47,6 +47,26 @@ def parser() -> argparse.ArgumentParser:
         )
         if name == "watch":
             cmd.add_argument("--interval", type=int, default=900)
+    autonomous = commands.add_parser(
+        "autonomous",
+        help="Run the owner-authorized Slovak reply and follow-up worker",
+    )
+    autonomous.add_argument("--cdp", help="Local Chrome CDP endpoint")
+    autonomous.add_argument("--interval", type=int, default=60)
+    autonomous.add_argument(
+        "--process-existing-unanswered", action="store_true",
+        help="Reply to the latest verified inbound in routed chats, even if it predates bootstrap",
+    )
+    autonomous.add_argument(
+        "--expected-account-name",
+        default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
+        help="Exact visible seller/profile name; required for live operation",
+    )
+    autonomous.add_argument(
+        "--listing-config",
+        default=os.environ.get("AVITO_LISTING_CONFIG_PATH", ".avito-local/listings.json"),
+        help="Private listing/persona routing configuration",
+    )
     for name in ("list-bootstrap", "list-once", "list-watch"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--cdp", help="Loopback CDP endpoint for the already-open inbox")
@@ -170,6 +190,71 @@ async def execute(args: argparse.Namespace) -> None:
         return
     store = Store(Path(args.db))
     try:
+        if args.action == "autonomous":
+            from .autonomous import create_provider, make_chat_handler
+            from .listing_config import load_listings
+
+            cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
+            if not cdp_url:
+                raise ValueError("Set AVITO_CDP_URL or pass --cdp")
+            if not args.expected_account_name:
+                raise ValueError("Set AVITO_EXPECTED_ACCOUNT_NAME before autonomous operation")
+            if args.interval < 60:
+                raise ValueError("Autonomous interval must be >=60 seconds")
+            verify_configured_chrome_profile(
+                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                cdp_url,
+            )
+            listings = load_listings(args.listing_config)
+            enabled_slovak = [
+                listing for listing in listings.values()
+                if listing.enabled and listing.language == "sk"
+            ]
+            if not enabled_slovak:
+                raise ValueError("Enable at least one explicitly routed Slovak listing first")
+            await ensure_messenger_open(
+                cdp_url,
+                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                args.expected_account_name,
+            )
+
+            if not store.bootstrapped:
+                baseline = await CDPReader(
+                    cdp_url,
+                    expected_account_name=args.expected_account_name,
+                    listings=listings,
+                ).read_chats()
+                imported = store.ingest(baseline, bootstrap=True)
+                LOGGER.info(
+                    "autonomous_bootstrap chats=%d messages=%d tasks=%d",
+                    imported["chats"], imported["new_messages"], imported["review_tasks"],
+                )
+
+            provider = create_provider()
+            while True:
+                handler, counts = make_chat_handler(
+                    store=store,
+                    listings=listings,
+                    provider=provider,
+                    expected_account_name=args.expected_account_name,
+                    process_existing_unanswered=args.process_existing_unanswered,
+                )
+                reader = CDPReader(
+                    cdp_url,
+                    expected_account_name=args.expected_account_name,
+                    listings=listings,
+                    chat_handler=handler,
+                )
+                await reader.read_chats()
+                LOGGER.info(
+                    "autonomous_pass chats=%d replies=%d followups=%d skipped=%d errors=%d",
+                    counts["chats_seen"], counts["replies_sent"],
+                    counts["followups_sent"], counts["skipped"], counts["errors"],
+                )
+                print(json.dumps(counts, ensure_ascii=False), flush=True)
+                await asyncio.sleep(args.interval)
         if args.action == "listing-routes":
             print(json.dumps(store.channel_listing_routes(unresolved_only=not args.all), ensure_ascii=False))
             return
@@ -363,11 +448,6 @@ async def execute(args: argparse.Namespace) -> None:
         cdp_url = None if args.fixture else args.cdp or os.environ.get("AVITO_CDP_URL")
         if not args.fixture and not cdp_url:
             raise ValueError("Set AVITO_CDP_URL or pass --cdp for live inspection")
-        reader = (
-            FixtureReader(args.fixture)
-            if args.fixture
-            else CDPReader(cdp_url, expected_account_name=args.expected_account_name)
-        )
         listing_config_path = Path(args.listing_config)
         if listing_config_path.exists():
             from .listing_config import load_listings
@@ -375,6 +455,15 @@ async def execute(args: argparse.Namespace) -> None:
             listings = load_listings(listing_config_path)
         else:
             listings = {}
+        reader = (
+            FixtureReader(args.fixture)
+            if args.fixture
+            else CDPReader(
+                cdp_url,
+                expected_account_name=args.expected_account_name,
+                listings=listings,
+            )
+        )
         if cdp_url:
             session = await ensure_messenger_open(
                 cdp_url,

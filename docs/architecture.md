@@ -16,36 +16,38 @@ Dedicated Chrome profile (owner-authenticated; CDP on loopback)
        |       stable channel IDs + preview/read metadata
        |       unread activity is only a candidate, not a message
        |
-       +--> title route scanner (implemented; explicit opt-in)
-       |       opens a bounded set of dialogs to read ad titles
-       |       may mark dialogs read; does not read message bodies
+       +--> passive list observer
+       |       stable channel IDs + preview/read metadata
        |
-       +--> message reader (BLOCKED; fails closed)
-               current non-empty inbox is not ingested
-               missing proof: message ID, author, timestamp, full history
+       +--> Slovak routed reader (implemented; multi-dialog run not verified)
+               opens exact enabled listing routes; may mark dialogs read
+               reads at most 50 recent message objects from rendered React state
+               checks stable message ID, owner participant, direction and epoch time
                          |
-                  [future verified Chat/Message events]
+                  SQLite inbox + idempotent reply/follow-up outbox
                          |
-                  SQLite inbox and review tasks
+                  Sales Engine -> Humanizer (50 messages / 24k chars)
                          |
-                  Sales Engine -> Humanizer
-                  [synthetic-only today; live path future]
-                         |
-                  [future] Telegram / human review
-                         |
-                  [future] approved production sender
+                  single-click sender -> visible outgoing message ID check
+                  uncertain result => unknown; no retry
 ```
 
-The current list observer and title route scanner are not a live message reader.
-`CDPReader.read_chats()` validates the expected account and inbox state but
-raises `ReconRequired` when the current non-empty UI cannot prove complete,
-stable message records. It must not be weakened to ingest partial snapshots.
+The passive list observer remains list-only. The routed reader extracts Avito's
+stable message IDs and author/timestamp fields from the rendered React message
+objects; one live chat showed 16 unique IDs that survived refresh. The bounded
+reader passed 16 of 17 enabled Slovak dialogs; one unsupported event still
+blocks its dialog. On 2026-12-01 the sender confirmed historical live replies
+and follow-ups through fresh visible outgoing IDs. A script audit found mostly
+Cyrillic output under `sk`. Xvfb isolation and read-only parsing are
+live-verified. The owner has explicitly selected autonomous sending without
+per-message approval on the enabled Slovak route. The local service is active;
+its first post-fix cycle had no eligible sends. VPS behavior is unverified.
 
 ## Component boundaries
 
 | Component | Responsibility | Must never do |
 | --- | --- | --- |
-| Reader adapter | Read verified browser state and produce stable IDs, direction and order | Draft/send, store DB state, decide price |
+| Reader adapter | Read verified browser state and produce bounded stable IDs, direction and order | Draft/send, store DB state, decide price |
 | Conversation-list observer | Record visible stable channel IDs and conservative preview signals | Invent message IDs/counts or treat unread as proof of a customer message |
 | Listing router | Resolve a visible dialog ad title to one configured listing profile | Guess on unknown/ambiguous titles; read buyer message bodies |
 | Core | Select newly observed verified messages and create review tasks | Depend on CSS selectors |
@@ -53,22 +55,22 @@ stable message records. It must not be weakened to ingest partial snapshots.
 | Sales Engine (project-owned) | Own conversation state, sales stages, price/offer rules, next action, follow-up eligibility and dynamic prompt packet | Generate natural-language text, read browser DOM, send messages |
 | Humanizer adapter | Map a prepared SalesPlan to framework request types and invoke text generation | Decide price, discount, stage, booking, contact policy or follow-up eligibility |
 | Future fact-patch validator | Validate model-proposed, source-backed low-risk conversation facts | Trust free-form model output or update commercial/operational state |
-| Composer (future) | Connect verified messages + persisted state to review-only drafts | Bypass G2, confirm unverified slots, send automatically |
+| Autonomous orchestrator | Connect verified messages, Sales Engine, Humanizer, outbox and sender for the enabled Slovak route | Other routes/languages, unsupported facts, duplicate attempts |
 | Test sender | Execute one manually typed, explicitly confirmed UI send to `AVITO_TEST_CHAT_ID` | Arbitrary chats, AI drafts, blind retries |
-| Production sender (future) | Execute one approved reply after fresh verified reader evidence | Unverified direction, stale drafts, blind retries |
+| Autonomous sender | Execute one owner-authorized reply/follow-up after fresh source-message verification | Unverified direction, stale body, blind retries |
 | Listing Harness | Prepare/edit/publish only after authorization | Messaging or changing ad spend |
 
 ## Durable facts and current guarantees
 
 - `messages` has primary key `(chat_id, message_id)`; `drafts` has a unique
   `(chat_id, source_message_id)` key.
-- Fixture ingestion exercises bootstrap, idempotency and inbound/outbound task
-  semantics. These guarantees do not prove that the live Avito reader can supply
-  the required message identities.
+- Fixture ingestion exercises bootstrap and idempotency. Live evidence verifies
+  message IDs, authors and timestamps in 16 routed conversations; one route
+  remains blocked on an unsupported recent event.
 - A task is created only when the latest verified observed chat message is
   incoming and newly discovered.
-- The current live task text is not populated from the list observer. Humanizer
-  is not connected to live chats.
+- The passive list observer still does not expose message text. The routed reader
+  does, and autonomous mode passes the latest 50 messages to Humanizer.
 - `route-scan` uses exact listing names/aliases and persists title evidence per
   channel. Unknown, ambiguous, conflicting or disabled listings stay in manual
   review. The scanner opens dialogs and may mark them read.
@@ -78,9 +80,11 @@ stable message records. It must not be weakened to ingest partial snapshots.
 - The DB directory/file are private. On POSIX, the Store already holds a
   single-instance OS lock; every Worker command sharing that DB must respect it.
 - The manual test sender persists `sending/unknown` before one UI click and
-  never retries an uncertain attempt. This is not a production sender.
-- Systemd files are disabled templates for list-only observation. VPS deployment
-  has not been validated.
+  never retries an uncertain attempt. The autonomous sender has a separate
+  durable outbox; live replies and follow-ups were verified by visible stable IDs.
+- The local systemd unit is disabled. The private environment requests Xvfb for
+  Chrome launch; live isolation and message parsing are verified, but generation
+  and outbound language are not. VPS deployment has not been validated.
 
 ## Private sales configuration and persona resolution
 
