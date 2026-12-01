@@ -153,6 +153,15 @@ CREATE TABLE IF NOT EXISTS telegram_subscribers (
     active INTEGER NOT NULL CHECK(active IN (0,1)),
     updated_at_utc TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS telegram_ack_outbox (
+    update_id INTEGER PRIMARY KEY,
+    telegram_chat_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','unknown')),
+    created_at_utc TEXT NOT NULL,
+    attempted_at_utc TEXT,
+    sent_at_utc TEXT
+);
 CREATE TABLE IF NOT EXISTS telegram_notification_deliveries (
     notification_id INTEGER NOT NULL REFERENCES telegram_notification_outbox(id),
     telegram_chat_id TEXT NOT NULL,
@@ -848,6 +857,45 @@ class Store:
                 "INSERT INTO meta(key,value) VALUES ('telegram_update_offset',?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(offset),)
             )
+
+    def enqueue_telegram_ack(self, update_id: int, chat_id: str, body: str) -> None:
+        if type(update_id) is not int or update_id < 0 or not chat_id or len(chat_id) > 80:
+            raise ValueError("invalid Telegram update acknowledgement")
+        if not isinstance(body, str) or not body.strip() or len(body) > 1000:
+            raise ValueError("invalid Telegram acknowledgement body")
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO telegram_ack_outbox "
+                "(update_id,telegram_chat_id,body,status,created_at_utc) "
+                "VALUES (?,?,?,'pending',?)",
+                (update_id, chat_id, body, utc_now()),
+            )
+
+    def pending_telegram_acks(self, limit: int = 20) -> list[dict[str, object]]:
+        rows = self.db.execute(
+            "SELECT update_id,telegram_chat_id,body FROM telegram_ack_outbox "
+            "WHERE status='pending' ORDER BY update_id LIMIT ?", (limit,)
+        ).fetchall()
+        keys = ("update_id", "telegram_chat_id", "body")
+        return [dict(zip(keys, row)) for row in rows]
+
+    def begin_telegram_ack(self, update_id: int) -> bool:
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_ack_outbox SET status='sending',attempted_at_utc=? "
+                "WHERE update_id=? AND status='pending'", (utc_now(), update_id)
+            )
+        return cur.rowcount == 1
+
+    def finish_telegram_ack(self, update_id: int, *, sent: bool) -> bool:
+        now = utc_now()
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_ack_outbox SET status=?,sent_at_utc=? "
+                "WHERE update_id=? AND status='sending'",
+                ("sent" if sent else "unknown", now if sent else None, update_id),
+            )
+        return cur.rowcount == 1
 
     def set_telegram_subscriber(self, chat_id: str, *, active: bool) -> None:
         if not chat_id or len(chat_id) > 80:

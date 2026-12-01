@@ -60,7 +60,15 @@ def poll_telegram_subscriptions(store, *, token: str | None = None,
             text = message.get("text", "")
             chat_id = chat.get("id") if isinstance(chat, dict) else None
             command = text.split(maxsplit=1)[0].split("@", 1)[0] if isinstance(text, str) and text else ""
-            if chat.get("type") == "private" and type(chat_id) in (str, int):
+            if type(chat_id) in (str, int):
+                if command == "/start":
+                    ack = "Привет! Подписка на уведомления о новых сообщениях Avito включена. Отключить её можно командой /stop."
+                elif command == "/stop":
+                    ack = "Хорошо, подписка отключена. Чтобы снова получать уведомления, отправьте /start."
+                else:
+                    ack = "Спасибо за сообщение! Отправьте /start, чтобы получать уведомления о новых сообщениях Avito, или /stop, чтобы отключить их."
+                store.enqueue_telegram_ack(update["update_id"], str(chat_id), ack)
+            if isinstance(chat, dict) and chat.get("type") == "private" and type(chat_id) in (str, int):
                 if command == "/start":
                     store.set_telegram_subscriber(str(chat_id), active=True)
                     started += 1
@@ -73,6 +81,31 @@ def poll_telegram_subscriptions(store, *, token: str | None = None,
     return {"started": started, "stopped": stopped, "errors": 0}
 
 
+def send_pending_telegram_acknowledgements(store, *, token: str,
+                                           opener=urlopen) -> dict[str, int]:
+    sent = unknown = 0
+    for item in store.pending_telegram_acks():
+        update_id = int(item["update_id"])
+        if not store.begin_telegram_ack(update_id):
+            continue
+        try:
+            _api_call(token, "sendMessage", {
+                "chat_id": str(item["telegram_chat_id"]),
+                "text": str(item["body"]),
+                "disable_web_page_preview": True,
+            }, opener=opener)
+        except Exception as exc:
+            store.finish_telegram_ack(update_id, sent=False)
+            unknown += 1
+            LOGGER.warning("telegram_ack_unknown error_type=%s", type(exc).__name__)
+            continue
+        store.finish_telegram_ack(update_id, sent=True)
+        sent += 1
+    if sent or unknown:
+        LOGGER.info("telegram_ack sent=%d unknown=%d", sent, unknown)
+    return {"sent": sent, "unknown": unknown}
+
+
 def send_pending_telegram_notifications(store, *, token: str | None = None,
                                         opener=urlopen) -> dict[str, int]:
     """Fan out generic alerts to /start subscribers, with one attempt per recipient."""
@@ -81,6 +114,7 @@ def send_pending_telegram_notifications(store, *, token: str | None = None,
         return {"pending": len(store.pending_telegram_notifications()), "sent": 0, "unknown": 0}
 
     poll_telegram_subscriptions(store, token=token, opener=opener)
+    send_pending_telegram_acknowledgements(store, token=token, opener=opener)
     sent = unknown = 0
     for item in store.pending_telegram_notifications():
         item_id = int(item["id"])

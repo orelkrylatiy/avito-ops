@@ -55,8 +55,10 @@ class TelegramNotificationTests(unittest.TestCase):
             self.store, token="test-token", opener=opener
         )
         self.assertEqual(result, {"pending": 0, "sent": 1, "unknown": 0})
-        self.assertEqual(len(captured), 2)
-        sent = json.loads(captured[1][0].data)
+        self.assertEqual(len(captured), 3)
+        ack = json.loads(captured[1][0].data)
+        self.assertIn("подписка", ack["text"].lower())
+        sent = json.loads(captured[2][0].data)
         self.assertNotIn("PRIVATE BUYER TEXT", sent["text"])
         self.assertNotIn("synthetic buyer", sent["text"])
         self.assertIn("/channel/stable-channel", sent["text"])
@@ -64,7 +66,7 @@ class TelegramNotificationTests(unittest.TestCase):
             self.store, token="test-token", opener=opener
         )
         self.assertEqual(second["sent"], 0)
-        self.assertEqual(len(captured), 3)  # only another getUpdates; no duplicate send
+        self.assertEqual(len(captured), 4)  # only another getUpdates; no duplicate send
 
     def test_ambiguous_attempt_is_not_retried(self):
         self.store.ingest([self.chat], bootstrap=True)
@@ -106,6 +108,30 @@ class TelegramNotificationTests(unittest.TestCase):
         self.assertEqual(result, {"started": 1, "stopped": 1, "errors": 0})
         self.assertEqual(self.store.active_telegram_subscribers(), [])
         self.assertEqual(self.store.telegram_update_offset(), 23)
+        self.assertEqual(len(self.store.pending_telegram_acks()), 3)
+
+    def test_any_telegram_message_receives_one_generic_ack(self):
+        from avito_worker.notifications import poll_telegram_subscriptions, send_pending_telegram_acknowledgements
+
+        updates = [
+            {"update_id": 30, "message": {"photo": [{}], "chat": {"id": 789, "type": "private"}}},
+        ]
+        poll_telegram_subscriptions(
+            self.store, token="test-token", opener=lambda *_a, **_k: Response({"ok": True, "result": updates})
+        )
+        sent = []
+
+        def opener(request, timeout):
+            sent.append(json.loads(request.data))
+            return Response({"ok": True, "result": {"message_id": 13}})
+
+        result = send_pending_telegram_acknowledgements(
+            self.store, token="test-token", opener=opener
+        )
+        self.assertEqual(result, {"sent": 1, "unknown": 0})
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Спасибо за сообщение", sent[0]["text"])
+        self.assertEqual(self.store.pending_telegram_acks(), [])
 
     def test_humanizer_env_values_are_loaded_without_shell_interpretation(self):
         from avito_worker.autonomous import _load_humanizer_environment

@@ -68,7 +68,10 @@ durable `telegram_notification_outbox` row. Historical bootstrap never creates
 notifications. Repeated polls use the `(chat_id, source_message_id)` uniqueness
 constraint and cannot enqueue duplicates. Telegram delivery requires
 `AVITO_TELEGRAM_BOT_TOKEN`. Private users subscribe with `/start` and opt out
-with `/stop`; group chats are not subscribed.
+with `/stop`; group chats are not subscribed. The bot sends one friendly,
+generic acknowledgement for every received Telegram message, including group
+messages, without storing its text. A durable acknowledgement outbox keyed by
+Telegram `update_id` prevents duplicate replies.
 
 Notifications contain a generic new-message alert and an Avito chat link. They
 never include buyer text, buyer name, message IDs, or browser/session data. The

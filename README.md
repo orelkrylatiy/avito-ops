@@ -366,9 +366,11 @@ select a live model provider.
 For new-message Telegram alerts, set `AVITO_TELEGRAM_BOT_TOKEN` in the ignored
 `.env.local`. Each person subscribes by sending `/start` privately to the bot and
 opts out with `/stop`. A verified first-seen inbound creates a durable alert;
-bootstrap history does not. Alerts contain a generic notice and direct Avito
-chat link, never buyer text or name. Delivery gets one attempt per subscriber;
-ambiguous outcomes are recorded as unknown and are not retried.
+bootstrap history does not. The bot also sends a one-time friendly acknowledgement
+to each incoming Telegram message; incoming text is not stored. Alerts contain a
+generic notice and direct Avito chat link, never buyer text or name. Delivery gets
+one attempt per subscriber; ambiguous outcomes are recorded as unknown and are
+not retried.
 `avito-worker telegram-dry-run` remains a metadata-only preview.
 
 For the authorized Work Chrome, load the ignored local configuration with
