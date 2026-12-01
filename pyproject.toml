@@ -11,7 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 browser = ["playwright==1.60.0"]
-humanizer = ["humanizer-framework @ git+https://github.com/orelkrylatiy/humanizer-framework.git@5348390b6c0661da85e17785ed17d3840ae127cd"]
+humanizer = ["humanizer-framework @ git+https://github.com/orelkrylatiy/humanizer-framework.git@b02218ecca173393e525f0ec3ed545bbf6e4e60c"]
 
 [project.scripts]
 avito-worker = "avito_worker.cli:main"
