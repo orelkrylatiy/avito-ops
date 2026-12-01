@@ -250,6 +250,11 @@ async def execute(args: argparse.Namespace) -> None:
                     chat_handler=handler,
                 )
                 await reader.read_chats()
+                # Telegram commands and acknowledgements must keep working even
+                # when no Avito conversation currently matches an enabled route.
+                from .notifications import send_pending_telegram_notifications
+
+                send_pending_telegram_notifications(store)
                 LOGGER.info(
                     "autonomous_pass chats=%d replies=%d followups=%d skipped=%d errors=%d",
                     counts["chats_seen"], counts["replies_sent"],

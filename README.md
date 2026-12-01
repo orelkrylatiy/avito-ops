@@ -2,7 +2,7 @@
 
 Small, local-first project for the owner of an Avito account. **No Avito Developer API, no React app, no FastAPI backend.** Two deliberately separate workflows:
 
-1. **Messenger Worker (primary):** scans at most the first 50 inbox dialogs, then reads up to the latest 50 messages in exact enabled Slovak listing routes through the owner's dedicated browser. Live parsing and Xvfb isolation are verified; the owner has selected autonomous sending for enabled Slovak routes.
+1. **Messenger Worker (primary):** scans inbox conversations through the owner's dedicated browser, routes them by verified listing title/ID, monitors Telegram opt-ins, and sends autonomous Russian replies on enabled routes. Slovak is the lesson subject; Russian is the customer-facing language.
 2. **Listing Harness (on demand, separate):** the Node helper, manifest, ledger and Playwright CLI for preparing or editing an ad. Use it only when the owner explicitly asks for a listing task. It is not part of Messenger polling, lead handling or reply generation. Publication and paid actions still require explicit authorization.
 
 ## What is actually working now
@@ -18,22 +18,22 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
   signal requires both `data-read=false` and Avito's `message_unread` preview class;
   an unread channel is reported as a candidate, never assigned a fabricated message ID.
 - Existing listing Harness and its offline tests.
+- Shared terminology is defined in [docs/glossary.md](docs/glossary.md).
 - Sales Engine -> Humanizer pipeline: Avito Ops owns the sales decision,
   offer rules, per-chat state and Sales Playbook. Humanizer receives the prepared plan,
   approved context, voice profile and conversation, then generates text through a provider.
 
 The live UI exposes stable message IDs, author IDs and timestamps in rendered
-React message objects. A bounded live sweep read all 17 of 17 enabled Slovak
-dialogs after adding guarded metadata handling for image attachments. Image
-content is not downloaded or interpreted; other non-text event types still fail closed.
-Twenty-two sends were confirmed earlier, but a script audit found predominantly
-Cyrillic text despite the `sk` setting. Eight follow-ups have since been deleted
-for all in Avito; three more were already absent from the UI and Avito offered
-no delete action for three other messages. The systemd unit is enabled and is
-currently stopped while the latest source changes are reviewed and pushed.
-Details and limits are in the [latest live run report](docs/reports/2026-12-01-slovak-autonomous-live-run.md).
+React message objects. Earlier checks covered 17 of 17 configured dialogs and
+image events represented only as uninspected metadata. A historical audit found
+that earlier replies were often Cyrillic despite the `sk` setting; the output
+language is now explicitly Russian, validated after generation and rechecked
+before sending. On 2026-12-01 the VPS systemd service was switched to full mode
+at commit `2f650d7`. Russian generation and a Telegram recipient still need a
+live end-to-end confirmation. Historical evidence and limits are in the
+[live run report](docs/reports/2026-12-01-slovak-autonomous-live-run.md).
 
-The passive list observer does not read messages. The autonomous Slovak path
+The passive list observer does not read messages. The autonomous Russian path
 opens only exact configured listing routes within the first 50 inbox dialogs,
 limits each context to the latest 50 messages, checks direction against the
 visible account participant, and fails closed on unknown events or routes.
@@ -122,7 +122,7 @@ worker against the Chrome profile and SQLite DB.
 | `watch --fixture FILE --interval 900` | Repeat offline tests at interval (>=60 seconds) |
 | `autonomous --interval 60` | Bootstrap once, then automatically reply to eligible inbound messages and send at most one eligible follow-up per conversation |
 | `bootstrap --cdp URL` | Import current Slovak recent-message windows without creating reply tasks |
-| `watch --cdp URL --interval 60` | Re-scan exact enabled Slovak routes and process configured autonomous actions |
+| `watch --cdp URL --interval 60` | Re-scan configured routes, ingest verified new messages and deliver Telegram notifications; no Avito replies |
 | `tasks` | List review task IDs and chat IDs, not private message texts |
 | `probe-cdp --cdp URL` | Connectivity and count of Avito tabs, nothing more |
 | `open-messenger` | Reuse/start the configured Work Chrome and open the inbox page |
@@ -138,7 +138,7 @@ worker against the Chrome profile and SQLite DB.
 The SQLite file contains message bodies and must be treated as sensitive. The database uses a private directory/file and Linux single-instance lock; a shared existing directory is rejected rather than chmodded. Paths under `.avito-local/` are ignored by Git.
 
 To run passive list monitoring, use `./scripts/run-worker.sh monitor`. The
-autonomous Slovak command `./scripts/run-worker.sh full` runs the enabled route
+autonomous Russian command `./scripts/run-worker.sh full` runs the enabled route
 without per-message review, as requested by the owner. It opens
 the exact configured dialogs and can mark them read. It uses the owner's private
 persona and Humanizer provider chain. The sender persists a single-use attempt,
@@ -146,7 +146,7 @@ clicks once, and requires visible outgoing-message evidence with a stable new ID
 an uncertain outcome becomes `unknown` and is never retried. Live sends have
 been confirmed by fresh visible outgoing IDs; three post-click outcomes were
 reconciled read-only before another attempt. The Humanizer now has an explicit
-Slovak policy; Cyrillic, multi-question, combined schedule/contact and farewell
+Russian policy; wrong-language, multi-question, combined schedule/contact and farewell
 follow-up outputs are blocked. Do not run worker commands
 simultaneously against the same profile or DB.
 
@@ -158,7 +158,7 @@ Sales policy lives in Avito Ops, not in Humanizer:
 - `sales_engine.py` owns the typed per-conversation state, chooses the next sales action, checks opt-out/manual-review/follow-up eligibility, and builds the dynamic prompt packet.
 - `store.py` persists the typed SalesRuntimeContext per verified chat/listing in SQLite. State is invalidated when the listing route changes.
 - `humanizer.py` is a thin adapter. It maps the already prepared SalesPlan to Humanizer's `CommunicationRequest`, maps the voice profile and conversation messages, and invokes text generation. It does not choose price, discount, sales stage, trial terms or follow-up eligibility.
-- Autonomous mode connects the verified reader, Sales Engine, Humanizer, durable outbox and one-click sender for enabled Slovak routes. No other listing or language is included by default.
+- Autonomous mode connects the verified reader, Sales Engine, Humanizer, durable outbox and one-click sender for enabled routes with `language=ru`.
 
 The follow-up planner can schedule one follow-up for an unanswered seller
 message already present at bootstrap, using its verified timestamp, the private
@@ -210,7 +210,7 @@ This command uses only `MockProvider`, returns a synthetic draft and reports `se
 The foreground script now starts or reuses the configured Chrome profile before
 monitoring. On Linux with a user systemd manager, Chrome runs as a transient
 user service so it survives the short `open-messenger` command. To run the
-autonomous Slovak worker at user login, install and enable the persistent user service:
+autonomous Russian worker at user login, install and enable the persistent user service:
 
 ```bash
 install -m 600 deploy/systemd/avito-worker.service ~/.config/systemd/user/avito-worker.service
@@ -221,7 +221,7 @@ systemctl --user status avito-worker.service --no-pager
 
 Stop it with `systemctl --user disable --now avito-worker.service`. The unit
 uses the same database and `.env.local` as the foreground script. It reads and
-replies only on exact enabled Slovak routes, may mark opened chats as read, and
+replies only on exact enabled Russian-language routes, may mark opened chats as read, and
 restarts after a worker failure up to five times in ten minutes. Do not run
 another Worker against the same Chrome profile or DB.
 

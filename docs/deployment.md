@@ -1,8 +1,8 @@
-# Linux and VPS operating plan (local worker review in progress; VPS not validated)
+# Linux and VPS operating plan
 
 ## Current readiness
 
-The local Linux worker uses the owner's manually authenticated Chrome profile. On 2026-12-01, a read-only scan verified all 17 enabled routes, including one image event represented only as uninspected metadata. Historical live sends were confirmed by visible stable IDs. A script audit found predominantly Cyrillic outputs under the `sk` setting; the Slovak Humanizer policy is fixed and covered offline. Xvfb isolation and parsing are live-verified. The systemd unit is enabled and currently stopped during the latest source update. VPS behavior remains unverified.
+On 2026-12-01, VPS `/home/ubuntu/avito-ops` was fast-forwarded to `2f650d7`; the user service is running `autonomous` with Russian-only generation and visible-send validation. Avito monitoring completed six-chat passes with no new messages at the last observed watch cycles. Telegram subscriber count remains zero, so delivery to a person is not yet confirmed. The provider has not been live-tested in this deployment. Historical local parsing covered 17 of 17 enabled dialogs and treats image content as uninspected metadata.
 
 - `list-bootstrap`, `list-once` and `list-watch` observe visible conversation
   rows and metadata. They do not ingest message bodies or create verified
@@ -11,12 +11,11 @@ The local Linux worker uses the owner's manually authenticated Chrome profile. O
   to inspect the displayed ad title. Opening a dialog may mark it read.
 - `./scripts/run-worker.sh monitor` remains a passive list observer; `routes`
   opens bounded dialogs to resolve ad titles; `full` sends autonomously on
-  explicitly enabled Slovak routes. Opening dialogs may mark them read.
+  explicitly enabled routes whose persona language is `ru`. Opening dialogs may mark them read.
 - Stable React message IDs, author and timestamps were verified across all 17
   routed dialogs. Image contents remain unread and other unsupported events fail closed.
 - The autonomous path has a durable one-click outbox and unknown-outcome
-  recovery. The systemd unit is enabled but stopped while current source changes are reviewed.
-- A VPS deployment has not been installed or tested.
+  recovery. The VPS systemd unit is enabled and runs full mode; generation and Telegram delivery still need live confirmation.
 
 ## Principle
 
