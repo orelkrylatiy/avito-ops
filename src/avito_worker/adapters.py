@@ -309,6 +309,7 @@ _LIVE_THREAD_JS = r"""(arg) => {
   const path = location.pathname;
   const route = path.match(/^\/profile\/messenger\/channel\/([^/?#]+)\/?$/);
   const profile = marker('osp-sidebar/tools/profile/name');
+  const profileName = profile?.innerText || marker('profile-sidebar-head/avatar')?.title || '';
   const login = /^\/(profile\/login|registration)(\/|$)/.test(path) || !!marker('auth-popup');
   const captcha = [...document.querySelectorAll('[data-marker*="captcha" i],iframe[src*="captcha" i]')].some(visible);
   const history = marker('messagesHistory/list');
@@ -438,7 +439,7 @@ _LIVE_THREAD_JS = r"""(arg) => {
   return {
     origin: location.origin, path, chat_id: route ? decodeURIComponent(route[1]) : '',
     login_required: login, captcha,
-    account_verified: !!arg.expectedAccountName && !!profile && norm(profile.innerText) === norm(arg.expectedAccountName),
+    account_verified: !!arg.expectedAccountName && !!profileName && norm(profileName) === norm(arg.expectedAccountName),
     loading: [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"],[data-marker*="loading" i]')].some(visible),
     history_loaded: !!history,
     listing_title: listingTitle,
@@ -515,9 +516,10 @@ _LIVE_SNAPSHOT_JS = r"""(expectedAccountName) => {
   )].some(visible);
   const username = marker('header/username-button');
   const activeProfileName = marker('osp-sidebar/tools/profile/name');
+  const activeProfileLabel = activeProfileName?.innerText || marker('profile-sidebar-head/avatar')?.title || '';
   const normalizeName = (value) => (value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
-  const accountVerified = !!expectedAccountName && !!activeProfileName &&
-    normalizeName(activeProfileName.innerText) === normalizeName(expectedAccountName);
+  const accountVerified = !!expectedAccountName && !!activeProfileLabel &&
+    normalizeName(activeProfileLabel) === normalizeName(expectedAccountName);
   const isThreadView = /^\/profile\/messenger\/channel\/[^/?#]+\/?$/.test(path);
   const filterKnown = isThreadView || filterShapeKnown;
   const rowsHaveStableIds = channels.length > 0 && channels.every((row) => !!row.id);
