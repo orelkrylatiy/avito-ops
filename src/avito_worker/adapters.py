@@ -803,12 +803,12 @@ class LiveCDPReader:
                 pending = asyncio.create_task(
                     page.evaluate(_AWAIT_INBOX_OBSERVER_WAIT_JS, waiter["id"])
                 )
-                try:
-                    return await asyncio.wait_for(pending, timeout=timeout_seconds)
-                except asyncio.TimeoutError:
-                    await page.evaluate(_CANCEL_INBOX_OBSERVER_WAIT_JS, waiter["id"])
-                    await pending
-                    return "timeout"
+                done, _ = await asyncio.wait({pending}, timeout=timeout_seconds)
+                if pending in done:
+                    return await pending
+                await page.evaluate(_CANCEL_INBOX_OBSERVER_WAIT_JS, waiter["id"])
+                await pending
+                return "timeout"
             finally:
                 await browser.close()
 
