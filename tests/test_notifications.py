@@ -1,7 +1,9 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from avito_worker.models import Chat, Message
 from avito_worker.notifications import send_pending_telegram_notifications
 from avito_worker.store import Store
@@ -104,6 +106,21 @@ class TelegramNotificationTests(unittest.TestCase):
         self.assertEqual(result, {"started": 1, "stopped": 1, "errors": 0})
         self.assertEqual(self.store.active_telegram_subscribers(), [])
         self.assertEqual(self.store.telegram_update_offset(), 23)
+
+    def test_humanizer_env_values_are_loaded_without_shell_interpretation(self):
+        from avito_worker.autonomous import _load_humanizer_environment
+
+        env_file = Path(self.tmp.name) / "humanizer.env"
+        env_file.write_text("SYNTHETIC_TEST_KEY=value>tail\nSYNTHETIC_QUOTED='plain value'\n")
+        with patch.dict("os.environ", {"HUMANIZER_ENV_FILE": str(env_file)}, clear=False):
+            osenv = os.environ
+            osenv.pop("SYNTHETIC_TEST_KEY", None)
+            osenv.pop("SYNTHETIC_QUOTED", None)
+            _load_humanizer_environment()
+            self.assertEqual(osenv["SYNTHETIC_TEST_KEY"], "value>tail")
+            self.assertEqual(osenv["SYNTHETIC_QUOTED"], "plain value")
+            osenv.pop("SYNTHETIC_TEST_KEY", None)
+            osenv.pop("SYNTHETIC_QUOTED", None)
 
 
 if __name__ == "__main__":

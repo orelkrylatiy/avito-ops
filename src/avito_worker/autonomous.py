@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 
 from .autonomous_sender import send_autonomous_message
 from .guards import OperationBlocked, ReconRequired
@@ -175,8 +177,28 @@ def make_chat_handler(
     return handle, counts
 
 
+def _load_humanizer_environment() -> None:
+    configured_env = os.environ.get("HUMANIZER_ENV_FILE")
+    if configured_env:
+        path = Path(configured_env)
+        if not path.is_file():
+            raise RuntimeError("Configured Humanizer environment file is unavailable")
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if not key or not key.replace("_", "").isalnum():
+                raise RuntimeError("Invalid key in Humanizer environment file")
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            os.environ.setdefault(key, value)
+
+
 def create_provider():
     """Use the configured Humanizer provider chain without exposing its secrets."""
+    _load_humanizer_environment()
     from humanizer_framework import default_provider
 
     return default_provider()
