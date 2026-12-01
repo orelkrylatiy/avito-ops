@@ -306,7 +306,6 @@ async def execute(args: argparse.Namespace) -> None:
             print(json.dumps(result, ensure_ascii=False))
             return
         if args.action == "followups-due":
-            from datetime import UTC, datetime
             from .listing_config import load_listings
 
             result = store.due_followup_candidates(now=datetime.now(UTC), listings=load_listings(args.config))
