@@ -1,6 +1,7 @@
 """Browser transport boundary; no Dev API, undocumented request replay or stealth."""
 
 import json
+import hashlib
 import re
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,15 @@ from .guards import HumanRequired, ReconRequired, cdp_endpoint
 from .models import Chat, Message
 
 _CHANNEL_PATH = re.compile(r"^/profile/messenger/channel/[^/?#]+/?$")
+
+
+def _row_needs_read(
+    *, signature: str, previous_signature: str | None, forced: bool = False,
+    scan_all: bool = False,
+) -> bool:
+    if scan_all or forced:
+        return True
+    return previous_signature is None or signature != previous_signature
 
 
 def _valid_timestamp(value: str) -> bool:
@@ -560,7 +570,7 @@ class LiveCDPReader:
     def __init__(
         self, url: str, expected_account_name: str | None = None,
         listings: dict | None = None, chat_handler=None, max_dialogs: int = 50,
-        max_list_rows: int = 50,
+        max_list_rows: int = 50, watch_top_rows: int = 10,
     ):
         self.url = cdp_endpoint(url)
         self.expected_account_name = (
@@ -572,9 +582,15 @@ class LiveCDPReader:
             raise ValueError("max_dialogs must be between 1 and 50")
         if type(max_list_rows) is not int or not 1 <= max_list_rows <= 50:
             raise ValueError("max_list_rows must be between 1 and 50")
+        if type(watch_top_rows) is not int or not 1 <= watch_top_rows <= 50:
+            raise ValueError("watch_top_rows must be between 1 and 50")
         self.max_dialogs = max_dialogs
         self.max_list_rows = max_list_rows
+        self.watch_top_rows = watch_top_rows
         self.last_scan_stats: dict[str, int] = {}
+        self._row_signatures: dict[str, str] = {}
+        self.force_chat_ids: set[str] = set()
+        self.scan_all_routes = False
 
     async def probe(self) -> dict[str, object]:
         try:
@@ -682,8 +698,8 @@ class LiveCDPReader:
         except ImportError as exc:
             raise RuntimeError("Install optional browser dependency: pip install -e '.[browser]'") from exc
 
-        # Verify the inbox before any click. We deliberately scan the list by
-        # normal page scrolling because its rows are virtualized in the DOM.
+        # Verify the inbox before any click. Route reads are driven by row
+        # metadata changes and unread state; the inbox itself is not scrolled.
         state = await page.evaluate(_LIVE_SNAPSHOT_JS, self.expected_account_name)
         if state.get("account_verified") is not True:
             raise HumanRequired("The visible Avito profile does not match the configured account.")
@@ -698,31 +714,39 @@ class LiveCDPReader:
         ):
             raise ReconRequired("The Avito inbox is not fully loaded or has an active filter.")
 
-        await page.evaluate("() => window.scrollTo({top: 0, behavior: 'instant'})")
-        await page.wait_for_timeout(250)
         results: dict[str, Chat] = {}
         routed_any = False
-        stable_bottom_passes = 0
-        scan_steps = 0
         observed_row_ids: set[str] = set()
         eligible_row_ids: set[str] = set()
         attempted_dialog_ids: set[str] = set()
+        unread_signals = changed_signals = unchanged_rows = 0
         unverified_threads = 0
         unverified_reasons: dict[str, int] = {}
         row_budget_reached = False
-        for _ in range(120):
-            scan_steps += 1
-            rows = await page.evaluate(r"""() => [...document.querySelectorAll('[data-marker="channels/channelLink"]')]
+        for _ in range(1):
+            rows = await page.evaluate(r"""({topRows, forcedIds}) => [...document.querySelectorAll('[data-marker="channels/channelLink"]')]
               .map(link => {
                 const path = new URL(link.getAttribute('href') || '', location.href).pathname;
                 const match = path.match(/^\/profile\/messenger\/channel\/([^/?#]+)\/?$/);
                 const row = link.querySelector('[data-marker="channels/channel"]') || link;
+                const status = [...link.querySelectorAll('[data-marker]')].map(el => el.getAttribute('data-marker'));
+                const preview = link.querySelector('[data-marker="channels/last-message"]');
                 return {
                   id: match ? match[1] : '',
                   rowId: row.getAttribute('data-id') || '',
                   title: link.querySelector('[data-marker="channels/item-title"]')?.innerText?.replace(/\s+/g, ' ').trim() || '',
+                  read: row.getAttribute('data-read'),
+                  date: link.querySelector('[data-marker="channels/channel-datetime"]')?.getAttribute('datetime') || '',
+                  sender: status.some(x => x === 'icon/messenger-statusRead' || x === 'icon/messenger-statusDelivered') ? 'seller' : 'unknown',
+                  preview: preview?.innerText || '',
                 };
-              }).filter(row => row.id && row.rowId === row.id && row.title)""")
+              }).filter(row => row.id && row.rowId === row.id && row.title)
+              .filter((row, index) => index < topRows || forcedIds.includes(row.id))""",
+                {
+                    "topRows": self.max_list_rows if self.scan_all_routes else self.watch_top_rows,
+                    "forcedIds": sorted(self.force_chat_ids),
+                },
+            )
             for row in rows:
                 if row["id"] not in observed_row_ids:
                     if len(observed_row_ids) >= self.max_list_rows:
@@ -733,6 +757,26 @@ class LiveCDPReader:
                 if listing is None:
                     continue
                 eligible_row_ids.add(row["id"])
+                signature = hashlib.sha256("\0".join((
+                    str(row.get("read")), str(row.get("date", "")),
+                    str(row.get("sender", "unknown")), str(row.get("preview", "")),
+                )).encode("utf-8")).hexdigest()
+                previous_signature = self._row_signatures.get(row["id"])
+                self._row_signatures[row["id"]] = signature
+                signature_changed = previous_signature is not None and signature != previous_signature
+                if row.get("read") == "false" and (previous_signature is None or signature_changed):
+                    unread_signals += 1
+                elif signature_changed:
+                    changed_signals += 1
+                if not _row_needs_read(
+                    signature=signature, previous_signature=previous_signature,
+                    forced=row["id"] in self.force_chat_ids,
+                    scan_all=self.scan_all_routes,
+                ):
+                    unchanged_rows += 1
+                    continue
+                if row["id"] in self.force_chat_ids and row.get("read") != "false":
+                    changed_signals += 1
                 if row["id"] in attempted_dialog_ids:
                     continue
                 if len(attempted_dialog_ids) >= self.max_dialogs:
@@ -790,37 +834,21 @@ class LiveCDPReader:
                             )
                         except PlaywrightError:
                             raise ReconRequired("Could not return to the verified inbox after reading a conversation.") from None
-            if row_budget_reached or len(observed_row_ids) >= self.max_list_rows:
-                row_budget_reached = True
-                break
-            if len(attempted_dialog_ids) >= self.max_dialogs:
-                break
-            metrics = await page.evaluate(
-                "() => ({y: window.scrollY, height: document.documentElement.scrollHeight, viewport: innerHeight})"
-            )
-            if metrics["y"] + metrics["viewport"] >= metrics["height"] - 5:
-                stable_bottom_passes += 1
-                if stable_bottom_passes >= 2:
-                    break
-                await page.wait_for_timeout(250)
-            else:
-                stable_bottom_passes = 0
-                await page.evaluate(
-                    "() => window.scrollBy({top: Math.max(300, innerHeight * 0.8), left: 0, behavior: 'instant'})"
-                )
-                await page.wait_for_timeout(250)
-        else:
-            raise ReconRequired("The virtualized inbox did not reach a stable bottom within the scan limit.")
+            break
 
         self.last_scan_stats = {
-            "scroll_steps": scan_steps,
+            "scroll_steps": 0,
             "unique_rows_seen": len(observed_row_ids),
             "eligible_slovak_rows_seen": len(eligible_row_ids),
             "dialogs_attempted": len(attempted_dialog_ids),
+            "unread_signals": unread_signals,
+            "changed_signals": changed_signals,
+            "unchanged_rows_skipped": unchanged_rows,
             "routed_threads_read": len(results),
             "unverified_threads": unverified_threads,
             "unverified_reasons": unverified_reasons,
             "max_list_rows": self.max_list_rows,
+            "watch_top_rows": self.watch_top_rows,
             "row_budget_reached": row_budget_reached,
         }
 

@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .adapters import CDPReader, FixtureReader
@@ -222,12 +223,16 @@ async def execute(args: argparse.Namespace) -> None:
                 args.expected_account_name,
             )
 
+            reader = CDPReader(
+                cdp_url,
+                expected_account_name=args.expected_account_name,
+                listings=listings,
+            )
+
             if not store.bootstrapped:
-                baseline = await CDPReader(
-                    cdp_url,
-                    expected_account_name=args.expected_account_name,
-                    listings=listings,
-                ).read_chats()
+                reader.scan_all_routes = True
+                baseline = await reader.read_chats()
+                reader.scan_all_routes = False
                 imported = store.ingest(baseline, bootstrap=True)
                 LOGGER.info(
                     "autonomous_bootstrap chats=%d messages=%d tasks=%d",
@@ -243,12 +248,13 @@ async def execute(args: argparse.Namespace) -> None:
                     expected_account_name=args.expected_account_name,
                     process_existing_unanswered=args.process_existing_unanswered,
                 )
-                reader = CDPReader(
-                    cdp_url,
-                    expected_account_name=args.expected_account_name,
-                    listings=listings,
-                    chat_handler=handler,
-                )
+                reader.chat_handler = handler
+                reader.force_chat_ids = {
+                    str(item["chat_id"])
+                    for item in store.due_followup_candidates(
+                        now=datetime.now(UTC), listings=listings
+                    )
+                }
                 await reader.read_chats()
                 # Telegram commands and acknowledgements must keep working even
                 # when no Avito conversation currently matches an enabled route.
@@ -256,9 +262,13 @@ async def execute(args: argparse.Namespace) -> None:
 
                 send_pending_telegram_notifications(store)
                 LOGGER.info(
-                    "autonomous_pass chats=%d replies=%d followups=%d skipped=%d errors=%d",
+                    "autonomous_pass chats=%d replies=%d followups=%d skipped=%d errors=%d dialogs_opened=%d unread_signals=%d changed_signals=%d unchanged_rows_skipped=%d",
                     counts["chats_seen"], counts["replies_sent"],
                     counts["followups_sent"], counts["skipped"], counts["errors"],
+                    reader.last_scan_stats.get("dialogs_attempted", 0),
+                    reader.last_scan_stats.get("unread_signals", 0),
+                    reader.last_scan_stats.get("changed_signals", 0),
+                    reader.last_scan_stats.get("unchanged_rows_skipped", 0),
                 )
                 print(json.dumps(counts, ensure_ascii=False), flush=True)
                 await asyncio.sleep(args.interval)

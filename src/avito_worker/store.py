@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import stat
@@ -10,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .models import Chat
+
+LOGGER = logging.getLogger("avito_worker.store")
 
 
 def utc_now() -> str:
@@ -849,7 +852,14 @@ class Store:
 
     def telegram_update_offset(self) -> int:
         row = self.db.execute("SELECT value FROM meta WHERE key='telegram_update_offset'").fetchone()
-        return int(row[0]) if row else 0
+        if not row:
+            return 0
+        try:
+            return int(row[0])
+        except (TypeError, ValueError):
+            LOGGER.warning("telegram_update_offset_invalid resetting_to_zero=1")
+            self.save_telegram_update_offset(0)
+            return 0
 
     def save_telegram_update_offset(self, offset: int) -> None:
         with self.db:

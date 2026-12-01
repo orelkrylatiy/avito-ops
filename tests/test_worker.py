@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from avito_worker.adapters import FixtureReader, LiveCDPReader, normalize_live_snapshot, normalize_live_thread
+from avito_worker.adapters import FixtureReader, LiveCDPReader, _row_needs_read, normalize_live_snapshot, normalize_live_thread
 from avito_worker.browser_session import (
     _collapse_duplicate_messenger_pages,
     _is_messenger_inbox_page,
@@ -47,6 +47,25 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "max_dialogs"):
             LiveCDPReader("http://127.0.0.1:9224", max_dialogs=51)
 
+    def test_live_reader_watches_top_ten_without_reopening_unchanged_rows(self):
+        reader = LiveCDPReader("http://127.0.0.1:9224")
+        self.assertEqual(reader.watch_top_rows, 10)
+        self.assertTrue(_row_needs_read(
+            signature="same", previous_signature=None,
+        ))
+        self.assertTrue(_row_needs_read(
+            signature="unread", previous_signature=None,
+        ))
+        self.assertFalse(_row_needs_read(
+            signature="same", previous_signature="same",
+        ))
+        self.assertTrue(_row_needs_read(
+            signature="new", previous_signature="old",
+        ))
+        self.assertTrue(_row_needs_read(
+            signature="same", previous_signature="same", forced=True,
+        ))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / "state.sqlite3")
@@ -75,6 +94,19 @@ class WorkerTest(unittest.TestCase):
     def test_requires_explicit_initial_seed(self):
         with self.assertRaises(RuntimeError):
             self.run_reader("inbox-initial.json")
+
+    def test_invalid_telegram_offset_is_repaired(self):
+        self.store.db.execute(
+            "INSERT INTO meta(key,value) VALUES ('telegram_update_offset','bad') "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+        )
+        self.assertEqual(self.store.telegram_update_offset(), 0)
+        self.assertEqual(
+            self.store.db.execute(
+                "SELECT value FROM meta WHERE key='telegram_update_offset'"
+            ).fetchone()[0],
+            "0",
+        )
 
     def test_no_historical_tasks_then_one_new_lead(self):
         self.assertEqual(
