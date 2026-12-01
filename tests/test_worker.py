@@ -588,6 +588,14 @@ class WorkerTest(unittest.TestCase):
             )
         self.assertEqual(command[1], "--no-sandbox")
 
+    def test_chrome_uses_configured_loopback_socks_proxy(self):
+        with patch.dict("os.environ", {"AVITO_CHROME_PROXY_SERVER": "socks5://127.0.0.1:10922"}):
+            command = chrome_command(
+                "/usr/bin/chromium", "/private/profile", "Default", 9224
+            )
+        self.assertIn("--proxy-server=socks5://127.0.0.1:10922", command)
+        self.assertEqual(command[-1], "https://www.avito.ru/profile/messenger")
+
     def test_persistent_chrome_launcher_filters_worker_environment(self):
         command, managed = chrome_launch_command(
             "/usr/bin/google-chrome",

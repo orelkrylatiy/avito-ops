@@ -65,6 +65,19 @@ def chrome_command(
     env_executable: str | None = None,
 ) -> list[str]:
     """Build Chrome command; optionally isolate its display from desktop focus."""
+    proxy_server = os.environ.get("AVITO_CHROME_PROXY_SERVER", "").strip()
+    if proxy_server:
+        proxy = urlparse(proxy_server)
+        if (
+            proxy.scheme != "socks5"
+            or proxy.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or not proxy.port
+            or proxy.username
+            or proxy.password
+        ):
+            raise HumanRequired(
+                "AVITO_CHROME_PROXY_SERVER must be a loopback SOCKS5 endpoint without credentials."
+            )
     chrome = [
         executable,
         f"--user-data-dir={Path(user_data_dir).expanduser()}",
@@ -75,6 +88,8 @@ def chrome_command(
         "--no-default-browser-check",
         _MESSENGER_URL,
     ]
+    if proxy_server:
+        chrome.insert(-1, f"--proxy-server={proxy_server}")
     if os.environ.get("AVITO_CHROME_NO_SANDBOX", "false").strip().lower() == "true":
         chrome.insert(1, "--no-sandbox")
     if xvfb_run:

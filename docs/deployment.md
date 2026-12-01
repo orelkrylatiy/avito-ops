@@ -61,6 +61,9 @@ At minimum configure:
   not available on PATH (for example, a managed Playwright Chromium binary).
 - AVITO_CHROME_NO_SANDBOX: opt in only when the host prevents Chromium's user
   namespace sandbox; run the browser as a dedicated unprivileged user.
+- AVITO_CHROME_PROXY_SERVER: optional loopback SOCKS5 endpoint for Chrome,
+  such as `socks5://127.0.0.1:10922`; credentials and non-loopback endpoints
+  are rejected.
 - AVITO_EXPECTED_ACCOUNT_NAME: exact visible seller/profile name.
 - AVITO_LISTING_CONFIG_PATH: private listing-to-persona route manifest.
 - AVITO_PERSONA_DIR: private directory containing one JSON file per persona.
