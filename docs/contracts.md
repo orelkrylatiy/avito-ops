@@ -67,14 +67,16 @@ After verified ingestion, each newly seen inbound stable message ID creates one
 durable `telegram_notification_outbox` row. Historical bootstrap never creates
 notifications. Repeated polls use the `(chat_id, source_message_id)` uniqueness
 constraint and cannot enqueue duplicates. Telegram delivery requires
-`AVITO_TELEGRAM_BOT_TOKEN` and `AVITO_TELEGRAM_CHAT_ID`.
+`AVITO_TELEGRAM_BOT_TOKEN`. Private users subscribe with `/start` and opt out
+with `/stop`; group chats are not subscribed.
 
 Notifications contain a generic new-message alert and an Avito chat link. They
 never include buyer text, buyer name, message IDs, or browser/session data. The
 deterministic idempotency key is stored before network delivery. The sender
-records `sending` before its single attempt; confirmed responses become `sent`,
-and ambiguous/network-failed responses become `unknown` and are never retried
-automatically because Telegram's send endpoint has no idempotency guarantee.
+records `sending` before its single attempt per subscriber; confirmed responses
+become `sent`, and ambiguous/network-failed responses become `unknown` and are
+never retried automatically because Telegram's send endpoint has no idempotency
+guarantee.
 
 ## Listing contract
 
