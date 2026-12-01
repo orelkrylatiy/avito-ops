@@ -99,6 +99,58 @@ def _verified_conversation(conversation):
     return result
 
 
+def _safe_slovak_fallback(request, *, kind: str) -> str | None:
+    """Produce a narrow, fact-bound fallback after Slovak generation is rejected twice."""
+    context = request.context if isinstance(request.context, dict) else {}
+    decision = context.get("sales_decision", {})
+    state = context.get("conversation_state", {})
+    offer = context.get("offer", {})
+    if not all(isinstance(item, dict) for item in (decision, state, offer)):
+        return None
+    action = decision.get("action")
+    if kind == "reply" and action == "clarify_uninspected_image":
+        return "Môžete mi, prosím, opísať, čo je na obrázku?"
+    if kind == "reply" and action in {"answer_and_discover_goal", "clarify_need"}:
+        text = "Aký je váš cieľ pri učení slovenčiny?"
+        if not state.get("contact_requested") and not state.get("client_contact_received"):
+            text += " Ak chcete pokračovať cez Telegram, pošlite mi, prosím, svoj username."
+        return text
+    if kind == "reply" and action == "answer_price_question":
+        if state.get("price_question_answered"):
+            price = offer.get("price_rub")
+            if type(price) is int and price > 0:
+                unit = offer.get("price_unit")
+                unit_text = f" za {unit}" if isinstance(unit, str) and unit else ""
+                return f"Cena za slovenčinu je {price} ₽{unit_text}."
+            return "Cena za slovenčinu závisí od zvoleného rozsahu lekcií."
+        text = "Cena závisí od vášho cieľa a počtu lekcií slovenčiny."
+        if not state.get("client_goal"):
+            text = "Aký je váš cieľ pri učení slovenčiny? " + text
+        if not state.get("contact_requested") and not state.get("client_contact_received"):
+            text += " Ak chcete pokračovať cez Telegram, pošlite mi, prosím, svoj username."
+        return text
+    if kind == "followup" and action == "one_soft_followup":
+        return "Máte ešte záujem o hodiny slovenčiny?"
+    return None
+
+
+def _validate_slovak_or_fallback(request, body: str, *, kind: str) -> str:
+    from .autonomous_sender import validate_generated_body
+    from .guards import OperationBlocked
+
+    try:
+        validate_generated_body(body, kind=kind)
+    except OperationBlocked as exc:
+        if "Cyrillic text" not in str(exc):
+            raise
+        fallback = _safe_slovak_fallback(request, kind=kind)
+        if fallback is None:
+            raise
+        validate_generated_body(fallback, kind=kind)
+        return fallback
+    return body
+
+
 def build_humanizer_request(listing, conversation, sales_plan):
     """Map a project-owned SalesPlan to a Humanizer CommunicationRequest."""
     from humanizer_framework import CommunicationRequest, Message, MessageType, VoiceProfile
@@ -193,8 +245,9 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
         result = framework.generate(request)
         if not result.valid or not str(result).strip():
             raise ValueError("Humanizer returned an invalid Slovak retry")
-        body = str(result).strip()
-        validate_generated_body(body, kind="reply")
+        body = _validate_slovak_or_fallback(
+            request, str(result).strip(), kind="reply",
+        )
     return body
 
 
@@ -229,8 +282,9 @@ def generate_followup(listing, conversation, provider, runtime_context=None):
         result = framework.generate(request)
         if not result.valid or not str(result).strip():
             raise ValueError("Humanizer returned an invalid Slovak follow-up retry")
-        body = str(result).strip()
-        validate_generated_body(body, kind="followup")
+        body = _validate_slovak_or_fallback(
+            request, str(result).strip(), kind="followup",
+        )
     return body
 
 

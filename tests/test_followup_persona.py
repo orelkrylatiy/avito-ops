@@ -42,6 +42,63 @@ class FollowupPersonaTests(unittest.TestCase):
         self.assertEqual(len(prompts), 2)
         self.assertTrue(any("Предыдущий вариант был отклонён" in rule for rule in prompts[1]))
 
+    def test_persistent_russian_draft_uses_goal_fallback_without_repeating_telegram(self):
+        from avito_worker.humanizer import generate_chat_reply
+        from avito_worker.listing_config import Listing
+
+        listing = Listing(
+            "1", "Slovak", "sk", "slovak-tutor", True, "Europe/Bratislava",
+        )
+
+        class Result(str):
+            valid = True
+
+        class FakeFramework:
+            def __init__(self, **_kwargs):
+                pass
+
+            def generate(self, _request):
+                return Result("Здравствуйте, расскажите о цели.")
+
+        with patch("humanizer_framework.CommunicationFramework", FakeFramework):
+            result = generate_chat_reply(
+                listing,
+                [("assistant", "Pošlite mi svoj Telegram username."),
+                 ("user", "Ahoj")],
+                provider=object(),
+            )
+
+        self.assertEqual(result, "Aký je váš cieľ pri učení slovenčiny?")
+
+    def test_persistent_russian_price_draft_falls_back_to_configured_repeat_price(self):
+        from avito_worker.humanizer import generate_chat_reply
+        from avito_worker.listing_config import Listing, Offer
+
+        listing = Listing(
+            "1", "Slovak", "sk", "slovak-tutor", True, "Europe/Bratislava",
+            offer=Offer(price_rub=987, price_unit="lekciu", price_policy="on_request"),
+        )
+
+        class Result(str):
+            valid = True
+
+        class FakeFramework:
+            def __init__(self, **_kwargs):
+                pass
+
+            def generate(self, _request):
+                return Result("Цена зависит от цели и количества занятий.")
+
+        with patch("humanizer_framework.CommunicationFramework", FakeFramework):
+            result = generate_chat_reply(
+                listing,
+                [("assistant", "Cena závisí od vášho cieľa a počtu lekcií slovenčiny."),
+                 ("user", "Сколько стоит?")],
+                provider=object(),
+            )
+
+        self.assertEqual(result, "Cena za slovenčinu je 987 ₽ za lekciu.")
+
     def test_system_events_are_excluded_from_both_contexts(self):
         from humanizer_framework import CommunicationFramework
         from avito_worker.humanizer import build_chat_reply_request, build_followup_request
