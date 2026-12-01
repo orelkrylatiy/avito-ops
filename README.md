@@ -34,9 +34,12 @@ live end-to-end confirmation. Historical evidence and limits are in the
 [live run report](docs/reports/2026-12-01-slovak-autonomous-live-run.md).
 
 The passive list observer does not read messages. The autonomous Russian path
-checks the first `AVITO_WATCH_TOP_ROWS` visible inbox rows (10 by default)
-without scrolling. It opens an exact configured route only when that row is new,
-its read/preview metadata changes, or a follow-up is due. It limits each opened
+uses a page-local `MutationObserver` on the inbox list and checks the first
+`AVITO_WATCH_TOP_ROWS` visible rows (10 by default) without scrolling. It watches
+row identity, `data-read`, date, status markers and preview text, and wakes on a
+change; a 60-second timeout remains for Telegram polling and recovery. It opens
+an exact configured route only when that row is new, its metadata changes, or a
+follow-up is due. It limits each opened
 context to the latest 50 messages, checks direction against the visible account
 participant, and fails closed on unknown events or routes. Direct questions
 about whether the seller is a bot or AI are held for manual review and sent to

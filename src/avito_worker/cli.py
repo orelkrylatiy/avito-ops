@@ -273,7 +273,11 @@ async def execute(args: argparse.Namespace) -> None:
                     reader.last_scan_stats.get("unchanged_rows_skipped", 0),
                 )
                 print(json.dumps(counts, ensure_ascii=False), flush=True)
-                await asyncio.sleep(args.interval)
+                wake_reason = await reader.wait_for_inbox_change(args.interval)
+                LOGGER.info(
+                    "inbox_watch wake=%s top_rows=%d timeout_fallback_seconds=%d",
+                    wake_reason, reader.watch_top_rows, args.interval,
+                )
         if args.action == "listing-routes":
             print(json.dumps(store.channel_listing_routes(unresolved_only=not args.all), ensure_ascii=False))
             return

@@ -14,6 +14,62 @@ from .models import Chat, Message
 
 _CHANNEL_PATH = re.compile(r"^/profile/messenger/channel/[^/?#]+/?$")
 
+_INSTALL_INBOX_OBSERVER_JS = r"""({topRows}) => {
+  const root = document.querySelector('[data-marker="channels/list"]');
+  if (!root) return {ok: false};
+  const snapshot = () => JSON.stringify(
+    [...root.querySelectorAll('[data-marker="channels/channelLink"]')]
+      .filter((link, index) => index < topRows)
+      .map(link => {
+        const row = link.querySelector('[data-marker="channels/channel"]') || link;
+        const preview = link.querySelector('[data-marker="channels/last-message"]');
+        const date = link.querySelector('[data-marker="channels/channel-datetime"]');
+        const status = [...link.querySelectorAll('[data-marker]')]
+          .map(el => el.getAttribute('data-marker'))
+          .filter(name => name === 'icon/messenger-statusRead' || name === 'icon/messenger-statusDelivered');
+        return [row.getAttribute('data-id'), row.getAttribute('data-read'),
+          date?.getAttribute('datetime') || '', status.join(','), preview?.innerText || ''];
+      })
+  );
+  let state = window.__avitoWorkerInboxObserver;
+  if (!state || state.root !== root) {
+    state?.observer?.disconnect();
+    state = {root, snapshot: '', version: 0, waiters: [], observer: null};
+    state.observer = new MutationObserver(() => {
+      const current = snapshot();
+      if (current === state.snapshot) return;
+      state.snapshot = current;
+      state.version += 1;
+      for (const resolve of state.waiters.splice(0)) resolve('mutation');
+    });
+    state.observer.observe(root, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['data-read', 'datetime', 'class', 'data-marker', 'aria-label']
+    });
+    window.__avitoWorkerInboxObserver = state;
+  }
+  // Establish a fresh baseline after the worker's own inspection/navigation.
+  state.snapshot = snapshot();
+  return {ok: true, version: state.version};
+}"""
+
+_WAIT_FOR_INBOX_OBSERVER_JS = r"""({version, timeoutMs}) => new Promise(resolve => {
+  const state = window.__avitoWorkerInboxObserver;
+  if (!state || state.version > version) return resolve('mutation');
+  let finished = false;
+  const finish = reason => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    const index = state.waiters.indexOf(onMutation);
+    if (index >= 0) state.waiters.splice(index, 1);
+    resolve(reason);
+  };
+  const onMutation = () => finish('mutation');
+  const timer = setTimeout(() => finish('timeout'), timeoutMs);
+  state.waiters.push(onMutation);
+})"""
+
 
 def _row_needs_read(
     *, signature: str, previous_signature: str | None, forced: bool = False,
@@ -677,6 +733,47 @@ class LiveCDPReader:
                     raise ReconRequired(
                         "The messenger DOM could not be inspected; no snapshot was ingested."
                     ) from None
+            finally:
+                await browser.close()
+
+    async def wait_for_inbox_change(self, timeout_seconds: int = 60) -> str:
+        """Wake on a top-row DOM mutation; retain a bounded periodic fallback."""
+        if type(timeout_seconds) is not int or timeout_seconds < 1:
+            raise ValueError("timeout_seconds must be a positive integer")
+        try:
+            from playwright.async_api import Error as PlaywrightError
+        except ImportError as exc:
+            raise RuntimeError("Install optional browser dependency: pip install -e '.[browser]'") from exc
+        async with local_cdp_playwright() as pw:
+            try:
+                browser = await pw.chromium.connect_over_cdp(self.url, timeout=10000)
+            except PlaywrightError:
+                raise ReconRequired("Chrome CDP is unavailable while waiting for inbox activity.") from None
+            try:
+                pages = [page for context in browser.contexts for page in context.pages]
+                inboxes = [
+                    page for page in pages
+                    if urlparse(page.url).scheme == "https"
+                    and urlparse(page.url).netloc == "www.avito.ru"
+                    and urlparse(page.url).path.rstrip("/") == "/profile/messenger"
+                ]
+                if len(inboxes) != 1:
+                    raise ReconRequired("Expected exactly one Avito Messenger inbox while waiting.")
+                page = inboxes[0]
+                state = await page.evaluate(_LIVE_SNAPSHOT_JS, self.expected_account_name)
+                if state.get("account_verified") is not True:
+                    raise HumanRequired("The visible Avito profile does not match the configured account.")
+                if state.get("login_required") or state.get("captcha"):
+                    raise HumanRequired("Avito requires manual login or security verification.")
+                observer = await page.evaluate(
+                    _INSTALL_INBOX_OBSERVER_JS, {"topRows": self.watch_top_rows}
+                )
+                if observer.get("ok") is not True:
+                    raise ReconRequired("The Avito inbox list DOM is unavailable for observation.")
+                return await page.evaluate(
+                    _WAIT_FOR_INBOX_OBSERVER_JS,
+                    {"version": observer["version"], "timeoutMs": timeout_seconds * 1000},
+                )
             finally:
                 await browser.close()
 

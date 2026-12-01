@@ -9,7 +9,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from avito_worker.adapters import FixtureReader, LiveCDPReader, _row_needs_read, normalize_live_snapshot, normalize_live_thread
+from avito_worker.adapters import (
+    FixtureReader, LiveCDPReader, _INSTALL_INBOX_OBSERVER_JS, _row_needs_read,
+    normalize_live_snapshot, normalize_live_thread,
+)
 from avito_worker.browser_session import (
     _collapse_duplicate_messenger_pages,
     _is_messenger_inbox_page,
@@ -65,6 +68,12 @@ class WorkerTest(unittest.TestCase):
         self.assertTrue(_row_needs_read(
             signature="same", previous_signature="same", forced=True,
         ))
+
+    def test_inbox_observer_watches_dialog_state_and_preview_without_opening_chats(self):
+        self.assertIn("new MutationObserver", _INSTALL_INBOX_OBSERVER_JS)
+        self.assertIn("data-read", _INSTALL_INBOX_OBSERVER_JS)
+        self.assertIn("characterData: true", _INSTALL_INBOX_OBSERVER_JS)
+        self.assertIn("channels/last-message", _INSTALL_INBOX_OBSERVER_JS)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
