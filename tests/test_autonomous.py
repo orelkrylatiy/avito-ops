@@ -6,7 +6,7 @@ from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
-from avito_worker.autonomous import make_chat_handler
+from avito_worker.autonomous import make_chat_handler, requires_manual_review
 from avito_worker.autonomous_sender import validate_generated_body
 from avito_worker.guards import OperationBlocked
 from avito_worker.listing_config import Listing
@@ -15,6 +15,15 @@ from avito_worker.store import Store
 
 
 class GeneratedMessageGuardTests(unittest.TestCase):
+    def test_identity_questions_require_human_review(self):
+        for text in (
+            "Вы ИИ?", "Вы бот или реальный человек?", "С кем я сейчас общаюсь?",
+            "Ты нейросеть?",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(requires_manual_review(text))
+        self.assertFalse(requires_manual_review("Сколько стоит занятие?"))
+
     def test_russian_guard_rejects_slovak_and_multiple_ctas(self):
         validate_generated_body("Спасибо, напишите удобное время.", kind="reply")
         with self.assertRaisesRegex(OperationBlocked, "Russian-language"):
@@ -43,6 +52,36 @@ class GeneratedMessageGuardTests(unittest.TestCase):
 
 
 class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_identity_question_is_held_and_marked_for_telegram(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = Store(Path(temp_dir) / "worker.sqlite3")
+            try:
+                store.ingest([], bootstrap=True)
+                listing = Listing(
+                    id="slovak-listing", name="Slovak", language="ru",
+                    humanizer_profile="default", enabled=True,
+                    timezone="Europe/Bratislava",
+                )
+                chat = Chat(
+                    chat_id="identity-question", title="Slovak", listing_id=listing.id,
+                    messages=(Message(
+                        "identity-inbound", "in", "Вы ИИ?",
+                        (datetime.now(UTC) + timedelta(seconds=2)).isoformat(),
+                    ),),
+                )
+                handler, counts = make_chat_handler(
+                    store=store, listings={listing.id: listing}, provider=object(),
+                    expected_account_name="Owner",
+                )
+                with patch("avito_worker.autonomous.send_autonomous_message", new=AsyncMock()) as send:
+                    await handler(object(), chat, listing)
+                self.assertEqual(send.await_count, 0)
+                self.assertEqual(counts["manual_review"], 1)
+                pending = store.pending_telegram_notifications()
+                self.assertEqual(pending[0]["manual_review_reason"], "identity_question")
+            finally:
+                store.close()
+
     async def test_unknown_send_can_only_be_reconciled_once_with_stable_visible_id(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = Store(Path(temp_dir) / "worker.sqlite3")

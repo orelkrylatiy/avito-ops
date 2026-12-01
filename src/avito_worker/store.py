@@ -151,6 +151,14 @@ CREATE TABLE IF NOT EXISTS telegram_notification_outbox (
     UNIQUE(chat_id, source_message_id),
     FOREIGN KEY(chat_id, source_message_id) REFERENCES messages(chat_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS telegram_manual_reviews (
+    chat_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    PRIMARY KEY(chat_id, source_message_id),
+    FOREIGN KEY(chat_id, source_message_id) REFERENCES messages(chat_id, message_id)
+);
 CREATE TABLE IF NOT EXISTS telegram_subscribers (
     telegram_chat_id TEXT PRIMARY KEY,
     active INTEGER NOT NULL CHECK(active IN (0,1)),
@@ -844,11 +852,25 @@ class Store:
 
     def pending_telegram_notifications(self, limit: int = 20) -> list[dict[str, object]]:
         rows = self.db.execute(
-            "SELECT id,chat_id,source_message_id,idempotency_key FROM telegram_notification_outbox "
-            "WHERE status='pending' ORDER BY id LIMIT ?", (limit,)
+            "SELECT n.id,n.chat_id,n.source_message_id,n.idempotency_key,"
+            "r.reason AS manual_review_reason "
+            "FROM telegram_notification_outbox n LEFT JOIN telegram_manual_reviews r "
+            "ON r.chat_id=n.chat_id AND r.source_message_id=n.source_message_id "
+            "WHERE n.status='pending' ORDER BY n.id LIMIT ?", (limit,)
         ).fetchall()
-        keys = ("id", "chat_id", "source_message_id", "idempotency_key")
+        keys = ("id", "chat_id", "source_message_id", "idempotency_key", "manual_review_reason")
         return [dict(zip(keys, row)) for row in rows]
+
+    def mark_telegram_manual_review(self, *, chat_id: str, source_message_id: str,
+                                    reason: str) -> None:
+        if not chat_id or not source_message_id or not reason or len(reason) > 160:
+            raise ValueError("invalid manual review marker")
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO telegram_manual_reviews"
+                "(chat_id,source_message_id,reason,created_at_utc) VALUES (?,?,?,?)",
+                (chat_id, source_message_id, reason, utc_now()),
+            )
 
     def telegram_update_offset(self) -> int:
         row = self.db.execute("SELECT value FROM meta WHERE key='telegram_update_offset'").fetchone()

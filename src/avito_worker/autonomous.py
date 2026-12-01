@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -12,13 +13,24 @@ from .guards import OperationBlocked, ReconRequired
 from .sales_engine import SalesEngine
 
 LOGGER = logging.getLogger("avito_worker.autonomous")
+_IDENTITY_QUESTION = re.compile(
+    r"(?iu)(?:\b(?:вы|ты)\s+(?:ии|ai|искусственный интеллект|бот|робот|нейросеть|"
+    r"автоответчик)\b|\b(?:вы|ты)\s+(?:реальный|настоящий|живой)\s+человек\b|"
+    r"\bс\s+кем\s+я\s+(?:сейчас\s+)?общаюсь\b)"
+)
+
+
+def requires_manual_review(text: str) -> bool:
+    """Hold direct questions about whether the seller is human or automated."""
+    return bool(_IDENTITY_QUESTION.search(text or ""))
 
 
 def make_chat_handler(
     *, store, listings: dict, provider, expected_account_name: str,
     process_existing_unanswered: bool = False,
 ):
-    counts = {"chats_seen": 0, "replies_sent": 0, "followups_sent": 0, "skipped": 0, "errors": 0}
+    counts = {"chats_seen": 0, "replies_sent": 0, "followups_sent": 0,
+              "manual_review": 0, "skipped": 0, "errors": 0}
 
     async def handle(page, chat, listing):
         counts["chats_seen"] += 1
@@ -58,6 +70,15 @@ def make_chat_handler(
                     # timestamp is historical/ambiguous, never a send trigger.
                     counts["skipped"] += 1
                     return
+            if latest.direction == "in" and requires_manual_review(latest.text):
+                store.mark_telegram_manual_review(
+                    chat_id=chat.chat_id,
+                    source_message_id=latest.message_id,
+                    reason="identity_question",
+                )
+                store.cancel_followups(chat.chat_id)
+                counts["manual_review"] += 1
+                return
             state = store.load_sales_state(chat_id=chat.chat_id, listing_id=listing.id)
             history = [
                 ("user" if message.direction == "in" else "assistant", message.text)

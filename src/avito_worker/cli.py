@@ -227,6 +227,7 @@ async def execute(args: argparse.Namespace) -> None:
                 cdp_url,
                 expected_account_name=args.expected_account_name,
                 listings=listings,
+                watch_top_rows=int(os.environ.get("AVITO_WATCH_TOP_ROWS", "10")),
             )
 
             if not store.bootstrapped:
@@ -262,9 +263,10 @@ async def execute(args: argparse.Namespace) -> None:
 
                 send_pending_telegram_notifications(store)
                 LOGGER.info(
-                    "autonomous_pass chats=%d replies=%d followups=%d skipped=%d errors=%d dialogs_opened=%d unread_signals=%d changed_signals=%d unchanged_rows_skipped=%d",
+                    "autonomous_pass chats=%d replies=%d followups=%d manual_review=%d skipped=%d errors=%d dialogs_opened=%d unread_signals=%d changed_signals=%d unchanged_rows_skipped=%d",
                     counts["chats_seen"], counts["replies_sent"],
-                    counts["followups_sent"], counts["skipped"], counts["errors"],
+                    counts["followups_sent"], counts["manual_review"],
+                    counts["skipped"], counts["errors"],
                     reader.last_scan_stats.get("dialogs_attempted", 0),
                     reader.last_scan_stats.get("unread_signals", 0),
                     reader.last_scan_stats.get("changed_signals", 0),

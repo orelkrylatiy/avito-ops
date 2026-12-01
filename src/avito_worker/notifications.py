@@ -125,9 +125,17 @@ def send_pending_telegram_notifications(store, *, token: str | None = None,
             if not store.begin_telegram_delivery(item_id, recipient):
                 continue
             try:
+                review_reason = item.get("manual_review_reason")
+                if review_reason:
+                    message = (
+                        "Нужна ручная проверка: вопрос касается личности собеседника. "
+                        "Автоматический ответ не отправлялся.\nОткрыть чат: " + chat_url
+                    )
+                else:
+                    message = f"Новое сообщение на Avito.\nОткрыть чат: {chat_url}"
                 _api_call(token, "sendMessage", {
                     "chat_id": recipient,
-                    "text": f"Новое сообщение на Avito.\nОткрыть чат: {chat_url}",
+                    "text": message,
                     "disable_web_page_preview": True,
                 }, opener=opener)
             except Exception as exc:  # no retry: Telegram may have accepted the send

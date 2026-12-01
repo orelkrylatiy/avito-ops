@@ -34,10 +34,13 @@ live end-to-end confirmation. Historical evidence and limits are in the
 [live run report](docs/reports/2026-12-01-slovak-autonomous-live-run.md).
 
 The passive list observer does not read messages. The autonomous Russian path
-opens only exact configured listing routes within the first 50 inbox dialogs,
-limits each context to the latest 50 messages, checks direction against the
-visible account participant, and fails closed on unknown events or routes.
-WebSocket diagnostics remain metadata-only.
+checks the first `AVITO_WATCH_TOP_ROWS` visible inbox rows (10 by default)
+without scrolling. It opens an exact configured route only when that row is new,
+its read/preview metadata changes, or a follow-up is due. It limits each opened
+context to the latest 50 messages, checks direction against the visible account
+participant, and fails closed on unknown events or routes. Direct questions
+about whether the seller is a bot or AI are held for manual review and sent to
+Telegram without an automatic reply. WebSocket diagnostics remain metadata-only.
 See [the redacted reconnaissance report](docs/reports/2026-12-01-slovak-recent-window-recon.md).
 
 The regular `list-watch` command (including `./scripts/run-worker.sh monitor`) starts

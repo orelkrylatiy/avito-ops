@@ -91,6 +91,31 @@ class TelegramNotificationTests(unittest.TestCase):
         self.assertEqual(again["unknown"], 0)
         self.assertEqual(len(calls), 1)
 
+    def test_manual_review_notification_says_no_auto_reply_was_sent(self):
+        self.store.ingest([self.chat], bootstrap=True)
+        inbound = Message("identity-inbound", "in", "Вы ИИ?", "2026-12-01T10:03:00+00:00")
+        updated = Chat("stable-channel", "synthetic buyer", (self.old, inbound), "route")
+        self.store.ingest([updated])
+        self.store.mark_telegram_manual_review(
+            chat_id="stable-channel", source_message_id="identity-inbound",
+            reason="identity_question",
+        )
+        self.store.set_telegram_subscriber("123", active=True)
+        sent = []
+
+        def opener(request, timeout):
+            if request.full_url.endswith("/getUpdates"):
+                return Response({"ok": True, "result": []})
+            sent.append(json.loads(request.data)["text"])
+            return Response({"ok": True, "result": {"message_id": 10}})
+
+        result = send_pending_telegram_notifications(
+            self.store, token="test-token", opener=opener
+        )
+        self.assertEqual(result["sent"], 1)
+        self.assertIn("ручная проверка", sent[0].lower())
+        self.assertIn("не отправлялся", sent[0].lower())
+
     def test_private_start_subscribes_and_stop_unsubscribes(self):
         self.store.ingest([self.chat], bootstrap=True)
         inbound = Message("inbound-3", "in", "synthetic", "2026-12-01T10:03:00+00:00")
