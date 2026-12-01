@@ -2,7 +2,7 @@
 
 ## Current readiness
 
-On 2026-12-01, VPS `/home/ubuntu/avito-ops` was fast-forwarded to `2f650d7`; the user service is running `autonomous` with Russian-only generation and visible-send validation. Avito monitoring completed six-chat passes with no new messages at the last observed watch cycles. Telegram subscriber count remains zero, so delivery to a person is not yet confirmed. The provider has not been live-tested in this deployment. Historical local parsing covered 17 of 17 enabled dialogs and treats image content as uninspected metadata.
+On 2026-12-01, VPS `/home/ubuntu/avito-ops` was fast-forwarded to `5dc5b46`; `avito-worker.service` is enabled and running in `autonomous` mode. Chromium is configured from the private environment and launched under Xvfb as the unprivileged `ubuntu` user; CDP is loopback-only. A live probe reported one Avito tab. Four autonomous passes completed for six chats each with zero errors and zero replies; two eligible follow-ups were sent in the first pass. Telegram `getMe` succeeded, the worker acknowledged one queued update, and one Telegram subscriber is active. Service restart count was zero at verification. A Telegram acknowledgement confirms polling and bot send capability, not delivery of an Avito lead notification to every intended recipient. Image contents remain uninspected metadata.
 
 - `list-bootstrap`, `list-once` and `list-watch` observe visible conversation
   rows and metadata. They do not ingest message bodies or create verified
