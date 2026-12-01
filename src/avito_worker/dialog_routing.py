@@ -27,6 +27,7 @@ _MARK_ROUTE_TARGET_JS = r"""(arg) => {
     .find((el) => el.getAttribute('data-marker') === name && visible(el));
   const normalize = (value) => (value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
   const profile = marker('osp-sidebar/tools/profile/name');
+  const profileName = profile?.innerText || marker('profile-sidebar-head/avatar')?.getAttribute('title') || '';
   const login = /^\/(profile\/login|registration)(\/|$)/.test(location.pathname) || !!marker('auth-popup');
   const captcha = [...document.querySelectorAll('[data-marker*="captcha" i], iframe[src*="captcha" i]')].some(visible);
   const loading = [...document.querySelectorAll('[role="progressbar"], [aria-busy="true"], [data-marker*="loading" i]')].some(visible);
@@ -51,7 +52,7 @@ _MARK_ROUTE_TARGET_JS = r"""(arg) => {
   });
   if (location.origin !== 'https://www.avito.ru') return {status: 'wrong_origin'};
   if (login || captcha) return {status: 'manual_auth_required'};
-  if (normalize(profile?.innerText) !== normalize(arg.expectedAccountName)) return {status: 'account_mismatch'};
+  if (normalize(profileName) !== normalize(arg.expectedAccountName)) return {status: 'account_mismatch'};
   if (location.pathname !== '/profile/messenger' || !inbox || !list || loading) return {status: 'list_not_loaded'};
   if (!filterKnown || filtered) return {status: 'filter_unknown_or_active'};
   if (rows.length !== 1) return {status: rows.length ? 'duplicate_channel' : 'channel_not_visible'};
@@ -71,6 +72,7 @@ _DIALOG_TITLE_SNAPSHOT_JS = r"""(arg) => {
     .find((el) => el.getAttribute('data-marker') === name && visible(el));
   const normalize = (value) => (value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
   const profile = marker('osp-sidebar/tools/profile/name');
+  const profileName = profile?.innerText || marker('profile-sidebar-head/avatar')?.getAttribute('title') || '';
   const authPath = /^\/(profile\/login|registration)(\/|$)/.test(location.pathname);
   const login = authPath || !!marker('auth-popup');
   const captcha = [...document.querySelectorAll('[data-marker*="captcha" i], iframe[src*="captcha" i]')].some(visible);
@@ -84,7 +86,7 @@ _DIALOG_TITLE_SNAPSHOT_JS = r"""(arg) => {
     path: location.pathname,
     chat_id: match ? match[1] : '',
     account_verified: !!arg.expectedAccountName && !!profile &&
-      normalize(profile.innerText) === normalize(arg.expectedAccountName),
+      normalize(profileName) === normalize(arg.expectedAccountName),
     login_required: login,
     captcha,
     loading,

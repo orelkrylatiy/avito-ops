@@ -111,6 +111,7 @@ _LIST_SNAPSHOT_JS = r"""(expectedAccountName) => {
     .find((el) => el.getAttribute('data-marker') === name && visible(el));
   const normalizeName = (value) => (value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
   const profile = marker('osp-sidebar/tools/profile/name');
+  const profileName = profile?.innerText || marker('profile-sidebar-head/avatar')?.getAttribute('title') || '';
   const filters = [...document.querySelectorAll('[data-marker^="channels-filters/option("]')].filter(visible);
   const labels = filters.map((el) => (el.innerText || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase()).sort();
   const knownLabels = ['важные', 'все объявления', 'непрочитанные'].sort();
@@ -153,7 +154,7 @@ _LIST_SNAPSHOT_JS = r"""(expectedAccountName) => {
   });
   return {
     origin: location.origin, path: location.pathname,
-    account_verified: !!expectedAccountName && !!profile && normalizeName(profile.innerText) === normalizeName(expectedAccountName),
+    account_verified: !!expectedAccountName && !!profileName && normalizeName(profileName) === normalizeName(expectedAccountName),
     login_required: authPath || !!marker('auth-popup'), captcha, explicit_empty: explicitEmpty,
     inbox_loaded: !!inbox && !!list && !loading, loading,
     filter_known: filterKnown, filtered, rows

@@ -17,6 +17,8 @@ _SOURCE_CHECK_JS = r"""(arg) => {
   const route = location.pathname.match(/^\/profile\/messenger\/channel\/([^/?#]+)\/?$/);
   const profile = [...document.querySelectorAll('[data-marker]')]
     .find(el => el.getAttribute('data-marker') === 'osp-sidebar/tools/profile/name');
+  const profileName = profile?.innerText || [...document.querySelectorAll('[data-marker]')]
+    .find(el => el.getAttribute('data-marker') === 'profile-sidebar-head/avatar')?.getAttribute('title') || '';
   // Explicit Avito platform/system rows may be rendered after the last user
   // message. The reader already validates and discards these by marker, so use
   // the same definition of the latest conversational message during send checks.
@@ -66,7 +68,7 @@ _SOURCE_CHECK_JS = r"""(arg) => {
   return {
     targetMatches: location.origin === 'https://www.avito.ru' && route
       && decodeURIComponent(route[1]) === arg.chatId,
-    accountVerified: !!profile && norm(profile.innerText) === norm(arg.expectedAccountName)
+    accountVerified: !!profileName && norm(profileName) === norm(arg.expectedAccountName)
       && owners.length === 1,
     latestSourceMatches: messages.length > 0
       && messages[messages.length - 1]?.id === arg.sourceMessageId
