@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 from avito_worker.adapters import FixtureReader, LiveCDPReader, normalize_live_snapshot, normalize_live_thread
 from avito_worker.browser_session import (
     _collapse_duplicate_messenger_pages,
+    _is_messenger_inbox_page,
     chrome_command,
     chrome_launch_command,
     ensure_messenger_open,
@@ -680,6 +681,16 @@ class WorkerTest(unittest.TestCase):
 
 
 class BrowserSessionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_unrelated_avito_listing_is_not_a_worker_inbox_candidate(self):
+        class Page:
+            def __init__(self, url):
+                self.url = url
+
+        inbox = Page("https://www.avito.ru/profile/messenger")
+        listing = Page("https://www.avito.ru/moskva/predlozheniya_uslug/example")
+        self.assertTrue(_is_messenger_inbox_page(inbox))
+        self.assertFalse(_is_messenger_inbox_page(listing))
+
     async def test_only_collapses_duplicate_inboxes_for_same_verified_account(self):
         class Page:
             url = "https://www.avito.ru/profile/messenger"

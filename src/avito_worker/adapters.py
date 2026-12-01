@@ -621,11 +621,16 @@ class LiveCDPReader:
                     if urlparse(page.url).scheme == "https"
                     and urlparse(page.url).hostname in {"avito.ru", "www.avito.ru"}
                 ]
-                if len(avito_pages) != 1:
+                messenger_pages = [
+                    page for page in avito_pages
+                    if urlparse(page.url).path.rstrip("/") == "/profile/messenger"
+                    or _CHANNEL_PATH.fullmatch(urlparse(page.url).path)
+                ]
+                if len(messenger_pages) != 1:
                     raise ReconRequired(
-                        "Expected exactly one Avito tab in the dedicated Chrome profile."
+                        "Expected exactly one Messenger tab in the dedicated Chrome profile."
                     )
-                page = avito_pages[0]
+                page = messenger_pages[0]
                 parsed = urlparse(page.url)
                 if parsed.netloc != "www.avito.ru" or not (
                     parsed.path == "/profile/messenger"

@@ -212,6 +212,15 @@ async def _collapse_duplicate_messenger_pages(
     return [keep]
 
 
+def _is_messenger_inbox_page(page: Any) -> bool:
+    parsed = urlparse(page.url)
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname in {"avito.ru", "www.avito.ru"}
+        and parsed.path.rstrip("/") == "/profile/messenger"
+    )
+
+
 def _profile_path(user_data_dir: str | None) -> Path:
     if not user_data_dir:
         raise HumanRequired(
@@ -499,17 +508,19 @@ async def ensure_messenger_open(
                     "The configured CDP endpoint is not served by the configured Work Chrome profile."
                 )
             pages = [page for context in browser.contexts for page in context.pages]
-            avito_pages = [
+            messenger_pages = [
                 page
                 for page in pages
-                if urlparse(page.url).hostname in {"avito.ru", "www.avito.ru"}
+                if _is_messenger_inbox_page(page)
             ]
-            avito_pages = await _collapse_duplicate_messenger_pages(
-                avito_pages, expected_account_name
+            messenger_pages = await _collapse_duplicate_messenger_pages(
+                messenger_pages, expected_account_name
             )
-            if avito_pages:
-                page = avito_pages[0]
+            if messenger_pages:
+                page = messenger_pages[0]
             elif browser.contexts:
+                # Preserve other Avito tabs (for example a listing the owner
+                # is reviewing). Give the worker its own inbox tab.
                 page = await browser.contexts[0].new_page()
             else:
                 raise ReconRequired("Chrome has no usable browser context.")
@@ -538,16 +549,16 @@ async def ensure_messenger_open(
                     "Avito did not open the expected Messenger inbox page."
                 )
             await page.wait_for_timeout(500)
-            avito_pages = [
+            messenger_pages = [
                 candidate
                 for context in browser.contexts
                 for candidate in context.pages
-                if urlparse(candidate.url).hostname in {"avito.ru", "www.avito.ru"}
+                if _is_messenger_inbox_page(candidate)
             ]
-            avito_pages = await _collapse_duplicate_messenger_pages(
-                avito_pages, expected_account_name
+            messenger_pages = await _collapse_duplicate_messenger_pages(
+                messenger_pages, expected_account_name
             )
-            if len(avito_pages) != 1:
+            if len(messenger_pages) != 1:
                 raise ReconRequired(
                     "Chrome did not settle on exactly one Avito Messenger tab."
                 )
