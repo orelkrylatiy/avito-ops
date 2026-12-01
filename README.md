@@ -360,12 +360,16 @@ Install the pinned framework with `uv pip install -e '.[humanizer]'`, then run
 `avito-worker humanizer-dry-run --fixture tests/fixtures/humanizer-dry-run.json`.
 This command uses the framework's local `MockProvider` and synthetic text only;
 it prints status and validation metadata, never sends a message, and does not
-select a live model provider. Telegram delivery remains disabled until the live
-reader and notification gates are accepted.
+select a live model provider.
 
-`avito-worker telegram-dry-run` previews only the aggregate pending-task count;
-Telegram transport is deliberately disabled and no message body or chat ID is
-included.
+For new-message Telegram alerts, set `AVITO_TELEGRAM_BOT_TOKEN` and
+`AVITO_TELEGRAM_CHAT_ID` in the ignored `.env.local`. A verified first-seen
+inbound creates a durable notification; bootstrap history does not. Alerts
+contain a generic notice and a direct Avito chat link, never buyer text or name.
+Each notification gets one delivery attempt; ambiguous outcomes are recorded as
+unknown and are not retried. With either setting absent, nothing is sent and
+outbox events remain pending. `avito-worker telegram-dry-run` remains a
+metadata-only preview.
 
 For the authorized Work Chrome, load the ignored local configuration with
 `set -a; source .env.local; set +a`, then run

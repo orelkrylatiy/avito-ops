@@ -136,6 +136,18 @@ CREATE TABLE IF NOT EXISTS autonomous_outbox (
     UNIQUE(chat_id,source_message_id,kind),
     FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
 );
+CREATE TABLE IF NOT EXISTS telegram_notification_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','unknown')),
+    created_at_utc TEXT NOT NULL,
+    attempted_at_utc TEXT,
+    sent_at_utc TEXT,
+    UNIQUE(chat_id, source_message_id),
+    FOREIGN KEY(chat_id, source_message_id) REFERENCES messages(chat_id, message_id)
+);
 CREATE TRIGGER IF NOT EXISTS autonomous_outbox_immutable_body
 BEFORE UPDATE OF body, body_sha256, source_sha256 ON autonomous_outbox
 BEGIN SELECT RAISE(ABORT, 'autonomous outbox body is immutable'); END;
@@ -740,6 +752,15 @@ class Store:
                         new_messages += 1
                         fresh_ids.add(msg.message_id)
                         if not bootstrap and msg.direction == "in":
+                            key = hashlib.sha256(
+                                f"avito:{chat.chat_id}:{msg.message_id}".encode("utf-8")
+                            ).hexdigest()
+                            self.db.execute(
+                                "INSERT OR IGNORE INTO telegram_notification_outbox"
+                                "(chat_id,source_message_id,idempotency_key,status,created_at_utc) "
+                                "VALUES (?,?,?,'pending',?)",
+                                (chat.chat_id, msg.message_id, key, now),
+                            )
                             self.db.execute(
                                 "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
                                 (chat.chat_id,),
@@ -794,6 +815,32 @@ class Store:
             dict(zip(("id", "chat_id", "source_message_id", "status"), row))
             for row in rows
         ]
+
+    def pending_telegram_notifications(self, limit: int = 20) -> list[dict[str, object]]:
+        rows = self.db.execute(
+            "SELECT id,chat_id,source_message_id,idempotency_key FROM telegram_notification_outbox "
+            "WHERE status='pending' ORDER BY id LIMIT ?", (limit,)
+        ).fetchall()
+        keys = ("id", "chat_id", "source_message_id", "idempotency_key")
+        return [dict(zip(keys, row)) for row in rows]
+
+    def begin_telegram_notification(self, item_id: int) -> bool:
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_notification_outbox SET status='sending',attempted_at_utc=? "
+                "WHERE id=? AND status='pending'", (utc_now(), item_id)
+            )
+        return cur.rowcount == 1
+
+    def finish_telegram_notification(self, item_id: int, *, sent: bool) -> bool:
+        now = utc_now()
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_notification_outbox SET status=?,sent_at_utc=? "
+                "WHERE id=? AND status='sending'",
+                ("sent" if sent else "unknown", now if sent else None, item_id),
+            )
+        return cur.rowcount == 1
 
     @property
     def channel_list_bootstrapped(self) -> bool:

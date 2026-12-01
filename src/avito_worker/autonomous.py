@@ -33,6 +33,9 @@ def make_chat_handler(
             # retries safe after provider failures and prevents a second send.
             latest = chat.messages[-1] if chat.messages else None
             store.ingest([chat])
+            from .notifications import send_pending_telegram_notifications
+
+            send_pending_telegram_notifications(store)
             store.plan_observed_followups([chat], listings)
             latest = chat.messages[-1]
             if latest.direction == "in" and not process_existing_unanswered:

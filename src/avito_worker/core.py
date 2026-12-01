@@ -15,6 +15,10 @@ async def run_once(
     # Do not silently interpret an empty list as normal until the live adapter
     # explicitly verifies that the page loaded and the inbox really is empty.
     result = store.ingest(snapshots, bootstrap=bootstrap)
+    if not bootstrap:
+        from .notifications import send_pending_telegram_notifications
+
+        send_pending_telegram_notifications(store)
     result["followup_plans_created"] = (
         0
         if bootstrap or not listings
