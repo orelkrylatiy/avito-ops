@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -240,6 +241,26 @@ def _profile_path(user_data_dir: str | None) -> Path:
     return path
 
 
+def _chrome_profile_directory_matches(
+    user_data_dir: Path, requested: str, process_arguments: list[str]
+) -> bool:
+    explicit = [
+        arg.split("=", 1)[1] for arg in process_arguments
+        if arg.startswith("--profile-directory=")
+    ]
+    if explicit:
+        return requested in explicit
+    # Chrome omits this argument when launched with its default profile. Verify
+    # Local State rather than assuming the profile from the user-data path.
+    if requested != "Default":
+        return False
+    try:
+        state = json.loads((user_data_dir / "Local State").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return state.get("profile", {}).get("last_used") == "Default"
+
+
 def _running_chrome_uses_profile(
     profile: Path, cdp_port: int | None = None, profile_directory: str | None = None
 ) -> bool:
@@ -291,16 +312,7 @@ def _running_chrome_uses_profile(
                 if str(cdp_port) in ports:
                     if profile_directory is None:
                         return True
-                    profiles = [
-                        arg.split("=", 1)[1]
-                        for arg in args
-                        if arg.startswith("--profile-directory=")
-                    ]
-                    profiles.extend(
-                        match.group(1)
-                        for match in re.finditer(r"--profile-directory=(\S+)", joined)
-                    )
-                    return profile_directory in profiles
+                    return _chrome_profile_directory_matches(profile, profile_directory, args)
             except OSError:
                 continue
     return False
