@@ -82,6 +82,13 @@ def _row_needs_read(
     return previous_signature is None or signature != previous_signature
 
 
+def _row_signature(row: dict[str, Any]) -> str:
+    return hashlib.sha256("\0".join((
+        str(row.get("read")), str(row.get("date", "")),
+        str(row.get("sender", "unknown")), str(row.get("preview", "")),
+    )).encode("utf-8")).hexdigest()
+
+
 def _valid_timestamp(value: str) -> bool:
     try:
         parsed = datetime.fromisoformat(value)
@@ -857,10 +864,7 @@ class LiveCDPReader:
                 if listing is None:
                     continue
                 eligible_row_ids.add(row["id"])
-                signature = hashlib.sha256("\0".join((
-                    str(row.get("read")), str(row.get("date", "")),
-                    str(row.get("sender", "unknown")), str(row.get("preview", "")),
-                )).encode("utf-8")).hexdigest()
+                signature = _row_signature(row)
                 previous_signature = self._row_signatures.get(row["id"])
                 self._row_signatures[row["id"]] = signature
                 signature_changed = previous_signature is not None and signature != previous_signature
@@ -934,6 +938,22 @@ class LiveCDPReader:
                                 "location.origin === 'https://www.avito.ru' && location.pathname === '/profile/messenger' && !!document.querySelector('[data-marker=\"channels/list\"]')",
                                 timeout=12000,
                             )
+                            fresh_row = await page.evaluate(r"""(chatId) => {
+                              const link = [...document.querySelectorAll('[data-marker="channels/channelLink"]')]
+                                .find(el => (new URL(el.getAttribute('href') || '', location.href).pathname.match(
+                                  /^\/profile\/messenger\/channel\/([^/?#]+)\/?$/) || [])[1] === chatId);
+                              if (!link) return null;
+                              const row = link.querySelector('[data-marker="channels/channel"]') || link;
+                              const status = [...link.querySelectorAll('[data-marker]')].map(el => el.getAttribute('data-marker'));
+                              return {
+                                read: row.getAttribute('data-read'),
+                                date: link.querySelector('[data-marker="channels/channel-datetime"]')?.getAttribute('datetime') || '',
+                                sender: status.some(x => x === 'icon/messenger-statusRead' || x === 'icon/messenger-statusDelivered') ? 'seller' : 'unknown',
+                                preview: link.querySelector('[data-marker="channels/last-message"]')?.innerText || '',
+                              };
+                            }""", row["id"])
+                            if fresh_row:
+                                self._row_signatures[row["id"]] = _row_signature(fresh_row)
                         except PlaywrightError:
                             raise ReconRequired("Could not return to the verified inbox after reading a conversation.") from None
             break
