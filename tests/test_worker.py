@@ -53,20 +53,25 @@ class WorkerTest(unittest.TestCase):
     def test_live_reader_watches_top_ten_without_reopening_unchanged_rows(self):
         reader = LiveCDPReader("http://127.0.0.1:9224")
         self.assertEqual(reader.watch_top_rows, 10)
-        self.assertTrue(_row_needs_read(
-            signature="same", previous_signature=None,
+        self.assertFalse(_row_needs_read(
+            signature="same", previous_signature=None, read_state="true",
+            establishing_baseline=True,
         ))
         self.assertTrue(_row_needs_read(
-            signature="unread", previous_signature=None,
+            signature="unread", previous_signature=None, read_state="false",
+            establishing_baseline=True,
+        ))
+        self.assertTrue(_row_needs_read(
+            signature="new-row", previous_signature=None, read_state="true",
         ))
         self.assertFalse(_row_needs_read(
-            signature="same", previous_signature="same",
+            signature="same", previous_signature="same", read_state="true",
         ))
         self.assertTrue(_row_needs_read(
-            signature="new", previous_signature="old",
+            signature="new", previous_signature="old", read_state="true",
         ))
         self.assertTrue(_row_needs_read(
-            signature="same", previous_signature="same", forced=True,
+            signature="same", previous_signature="same", read_state="true", forced=True,
         ))
 
     def test_inbox_observer_watches_dialog_state_and_preview_without_opening_chats(self):

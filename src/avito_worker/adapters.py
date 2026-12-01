@@ -72,11 +72,13 @@ _WAIT_FOR_INBOX_OBSERVER_JS = r"""({version, timeoutMs}) => new Promise(resolve 
 
 
 def _row_needs_read(
-    *, signature: str, previous_signature: str | None, forced: bool = False,
-    scan_all: bool = False,
+    *, signature: str, previous_signature: str | None, read_state: str | None,
+    forced: bool = False, scan_all: bool = False, establishing_baseline: bool = False,
 ) -> bool:
     if scan_all or forced:
         return True
+    if previous_signature is None and establishing_baseline:
+        return read_state == "false"
     return previous_signature is None or signature != previous_signature
 
 
@@ -647,6 +649,7 @@ class LiveCDPReader:
         self._row_signatures: dict[str, str] = {}
         self.force_chat_ids: set[str] = set()
         self.scan_all_routes = False
+        self._baseline_established = False
 
     async def probe(self) -> dict[str, object]:
         try:
@@ -867,8 +870,10 @@ class LiveCDPReader:
                     changed_signals += 1
                 if not _row_needs_read(
                     signature=signature, previous_signature=previous_signature,
+                    read_state=row.get("read"),
                     forced=row["id"] in self.force_chat_ids,
                     scan_all=self.scan_all_routes,
+                    establishing_baseline=not self._baseline_established,
                 ):
                     unchanged_rows += 1
                     continue
@@ -932,6 +937,8 @@ class LiveCDPReader:
                         except PlaywrightError:
                             raise ReconRequired("Could not return to the verified inbox after reading a conversation.") from None
             break
+
+        self._baseline_established = True
 
         self.last_scan_stats = {
             "scroll_steps": 0,
