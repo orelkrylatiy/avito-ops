@@ -29,7 +29,7 @@ class SalesStateStoreTests(unittest.TestCase):
             client_goal="поступление в Словакию",
             current_level="A1",
             price_state="quoted",
-            quoted_price_rub=2200,
+            quoted_price_rub=987,
         )
         self.store.save_sales_state(chat_id="chat-1", listing_id="slovak", state=state)
         self.assertEqual(

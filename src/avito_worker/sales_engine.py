@@ -5,7 +5,7 @@ on Humanizer, browser automation, model providers or message delivery.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 import re
 import unicodedata
 from typing import Any
@@ -21,6 +21,7 @@ class SalesRuntimeContext:
     price_rub: int | None = None
     quoted_price_rub: int | None = None
     price_state: str = "not_quoted"
+    price_question_answered: bool = False
     counteroffer_offered: bool = False
     availability_status: str = "unknown"
     available_slots: tuple[str, ...] = ()
@@ -49,6 +50,8 @@ class SalesRuntimeContext:
             raise ValueError("invalid price state")
         if (self.price_state == "not_quoted") != (self.quoted_price_rub is None):
             raise ValueError("quoted price and price state are inconsistent")
+        if type(self.price_question_answered) is not bool:
+            raise ValueError("price_question_answered must be boolean")
         if type(self.counteroffer_offered) is not bool:
             raise ValueError("counteroffer_offered must be boolean")
         if not isinstance(self.availability_status, str) or self.availability_status not in {
@@ -163,6 +166,7 @@ def _state_payload(state: SalesRuntimeContext) -> dict[str, Any]:
     return {
         "stage": state.stage,
         "price_state": state.price_state,
+        "price_question_answered": state.price_question_answered,
         "quoted_price_rub": state.quoted_price_rub,
         "counteroffer_offered": state.counteroffer_offered,
         "availability_status": state.availability_status,
@@ -253,6 +257,23 @@ class SalesEngine:
         r"v\s+(?:pondelok|utorok|stredu|stvrtok|piatok|sobotu|nedelu))",
         re.IGNORECASE,
     )
+    _GOAL_STATED = re.compile(
+        r"(?:chcem\s+(?:sa\s+)?(?:učiť|naučiť)|potrebujem\s+sloven|"
+        r"kvôli\s+(?:práci|štúdiu|skúšk|sťahovaniu)|na\s+(?:skúšk|štúdium)|"
+        r"цель\s+.{0,30}(?:учить|изучать|выучить)|хочу\s+(?:учить|изучать|выучить|поступ|переехать)|"
+        r"для\s+(?:работ|уч[её]б|поступлен|экзамен|переезд)|изучать\s+.{0,20}для)",
+        re.IGNORECASE,
+    )
+    _TELEGRAM_MENTION = re.compile(r"(?:telegram|телеграм|t\.me)", re.IGNORECASE)
+    _PRICE_RESPONSE = re.compile(
+        r"(?:\bcena\b|\bceny\b|\bcenu\b|\bstoj[ií]\b|\bprice\b|стоимост\w*|цен\w*)",
+        re.IGNORECASE,
+    )
+    _TELEGRAM_CONTACT = re.compile(
+        r"(?:@[A-Za-z0-9_]{5,}|(?:https?://)?(?:t\.me|telegram\.me)/[A-Za-z0-9_]+|"
+        r"(?:telegram|телеграм)\s*[:=]\s*[A-Za-z0-9_]{5,})",
+        re.IGNORECASE,
+    )
 
     # These are stable machine action IDs, not sales copy or prompt instructions.
     # Detailed selling strategy is loaded from the private shared playbook/persona.
@@ -274,8 +295,11 @@ class SalesEngine:
         state: SalesRuntimeContext | dict | None = None,
         *,
         latest_message: str | None = None,
+        conversation: list[tuple[str, str]] | None = None,
     ) -> SalesPlan:
         state = self._coerce_state(state)
+        if conversation is not None:
+            state = self._derive_state_from_history(state, conversation)
         if not listing.enabled:
             return self._blocked(state, "listing_disabled")
         if state.do_not_contact:
@@ -339,7 +363,9 @@ class SalesEngine:
         state: SalesRuntimeContext | dict | None,
         conversation: list[tuple[str, str]],
     ) -> SalesPlan:
-        state = self._coerce_state(state)
+        state = self._derive_state_from_history(
+            self._coerce_state(state), conversation,
+        )
         if not listing.enabled:
             return self._blocked(state, "listing_disabled", followup=True)
         if not listing.follow_up_enabled:
@@ -415,15 +441,51 @@ class SalesEngine:
             "Не обещай гарантированное поступление, экзаменационные баллы, "
             "быстрый результат или гарантированный прогресс.",
         ])
-        self._offer_rules(rules, offer, state)
+        self._offer_rules(
+            rules, offer, state,
+            defer_price_to_telegram=(
+                buyer_intent == "price_question" and not state.price_question_answered
+            ),
+        )
         self._scheduling_rules(rules, state)
         self._contact_rules(rules, offer, state, action=action)
         if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
             rules.append(
                 "Продолжай продажный диалог: после прямого ответа задай ровно один "
-                "короткий вопрос о цели изучения языка. Не завершай разговор формальным "
-                "пожеланием удачи и не переключай канал раньше времени."
+                "короткий вопрос о цели изучения языка. Если Telegram ещё не просили "
+                "и клиент его не присылал, также попроси его собственный username, "
+                "чтобы продолжить там. Не повторяй просьбы из истории."
             )
+        if buyer_intent == "price_question":
+            if state.price_question_answered:
+                if offer["price_rub"] is None:
+                    price_rule = (
+                        "Клиент повторно спрашивает цену, но одобренная сумма не настроена. "
+                        "Не выдумывай её; предложи уточнить стоимость в Telegram."
+                    )
+                else:
+                    quoted = f"{offer['price_rub']} ₽"
+                    if offer["price_unit"]:
+                        quoted += f" за {offer['price_unit']}"
+                    price_rule = (
+                        "Клиент повторно спрашивает цену после общего ответа. Теперь назови "
+                        f"точную настроенную стоимость: {quoted}. Не откладывай цену до "
+                        "Telegram и не подменяй тариф."
+                    )
+            else:
+                price_rule = (
+                    "На первый вопрос о цене не называй сумму в Avito. Объясни, что "
+                    "стоимость зависит от цели и объёма обучения; предложи обсудить "
+                    "конкретный вариант в Telegram. Используй слово cena в ответе, "
+                    "чтобы приложение распознало, что на вопрос уже ответили."
+                )
+                if not state.client_goal:
+                    price_rule += " Задай один короткий вопрос о цели обучения."
+                if not state.contact_requested and not state.client_contact_received:
+                    price_rule += " Попроси прислать Telegram username клиента."
+                else:
+                    price_rule += " Не повторяй просьбу о Telegram: она уже была в истории или контакт получен."
+            rules.append(price_rule + " Не сообщай username Ильи.")
         if action in {"coordinate_time", "move_to_scheduling", "offer_trial"}:
             rules.append(
                 "В этом сообщении только один следующий шаг: обсуждай пробное занятие "
@@ -444,9 +506,11 @@ class SalesEngine:
                 "извинение за беспокойство или что не будешь отвлекать."
             )
         rules.append(
-            "Пиши на языке persona.language. В одном сообщении допускается только "
-            "одна просьба или один вопрос; не соединяй выбор времени и запрос "
-            "контакта. Для этого Slovak-маршрута используй только словацкий текст."
+            "Пиши на языке persona.language. В одном сообщении допускается не более "
+            "одного вопросительного предложения. Вопрос о цели или цене можно "
+            "совместить с одной просьбой прислать Telegram username; не соединяй "
+            "Telegram с выбором времени. Не повторяй контактную просьбу из истории. "
+            "Для этого Slovak-маршрута используй только словацкий текст."
         )
         if state.client_refused:
             rules.append("Клиент отказался: уважай решение, не спорь и не продолжай продажу.")
@@ -465,7 +529,8 @@ class SalesEngine:
 
     @staticmethod
     def _offer_rules(
-        rules: list[str], offer: dict[str, Any], state: SalesRuntimeContext
+        rules: list[str], offer: dict[str, Any], state: SalesRuntimeContext,
+        *, defer_price_to_telegram: bool = False,
     ) -> None:
         price = offer["price_rub"]
         if price is None:
@@ -478,6 +543,11 @@ class SalesEngine:
         elif state.price_state in {"quoted", "declined"}:
             rules.append(
                 f"Клиенту уже называли {price} ₽. Сохраняй эту котировку и не подменяй её."
+            )
+        elif defer_price_to_telegram:
+            rules.append(
+                "Не называй числовую цену в этом ответе в Avito. Перенеси обсуждение "
+                "конкретной стоимости в Telegram после выяснения цели и объёма обучения."
             )
         else:
             price_text = f"{price} ₽"
@@ -552,9 +622,8 @@ class SalesEngine:
         elif state.contact_requested:
             rules.append("Контакт уже запрашивали; не повторяй просьбу.")
         elif action in {
-            "answer_and_discover_goal", "clarify_need",
             "coordinate_time", "move_to_scheduling", "offer_trial",
-            "answer_price_question", "answer_trial_question", "handle_price_objection",
+            "answer_trial_question",
         }:
             rules.append(
                 "Сейчас не запрашивай внешний контакт: сначала закончи один текущий "
@@ -563,8 +632,10 @@ class SalesEngine:
             )
         elif offer["contact_policy"] == "ask_client":
             rules.append(
-                f"При уместном переходе в другой канал попроси контакт клиента в {offer['contact_channel']}. "
-                "Не выдумывай контакт преподавателя."
+                f"Попроси клиента прислать свой username в {offer['contact_channel']}, "
+                "чтобы продолжить разговор там. Не выдумывай контакт преподавателя. "
+                "Если клиент уже прислал контакт или продавец уже просил его в истории, "
+                "не повторяй просьбу."
             )
         elif offer["contact_policy"] == "share_configured":
             rules.append(
@@ -621,3 +692,37 @@ class SalesEngine:
         if not result:
             raise ValueError("verified customer conversation required")
         return result
+
+    @classmethod
+    def _derive_state_from_history(
+        cls, state: SalesRuntimeContext, conversation,
+    ) -> SalesRuntimeContext:
+        """Recover only low-risk goal/contact signals from verified recent turns."""
+        history = cls._validate_history(conversation)
+        client_goal = state.client_goal
+        price_question_answered = state.price_question_answered
+        contact_requested = state.contact_requested
+        contact_received = state.client_contact_received
+        for role, text in history:
+            if role == "assistant" and cls._TELEGRAM_MENTION.search(text):
+                # Avoid repeating an external-contact ask after any earlier
+                # seller mention; this intentionally prefers a false skip.
+                contact_requested = True
+            if role == "assistant" and cls._PRICE_RESPONSE.search(text):
+                price_question_answered = True
+            if role == "user":
+                if client_goal is None and cls._GOAL_STATED.search(text):
+                    client_goal = "stated in verified conversation history"
+                if cls._TELEGRAM_CONTACT.search(text):
+                    contact_received = True
+        stage = state.stage
+        if client_goal and stage in {"unknown", "new"}:
+            stage = "qualified"
+        return replace(
+            state,
+            client_goal=client_goal,
+            price_question_answered=price_question_answered,
+            contact_requested=contact_requested,
+            client_contact_received=contact_received,
+            stage=stage,
+        )

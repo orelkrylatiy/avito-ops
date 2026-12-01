@@ -30,12 +30,12 @@ class FollowupPersonaTests(unittest.TestCase):
         from avito_worker.humanizer import build_chat_reply_request
         from avito_worker.listing_config import Listing
         listing = Listing('1', 'Словацкий', 'ru', 'ilya', True, 'Europe/Moscow',
-                          facts={'teacher': 'Илья', 'price_rub': 2200},
+                          facts={'teacher': 'Илья', 'price_rub': 987},
                           business_rules=('Стоимость сообщать только по запросу клиента.',))
         request = build_chat_reply_request(listing, [('user', 'Сколько стоит?')])
         self.assertEqual(request.message_type.value, 'chat_reply')
         rendered = str(CommunicationFramework().prepare(request).messages)
-        self.assertIn('2200', rendered)
+        self.assertIn('987', rendered)
         self.assertIn('Илья', rendered)
         self.assertIn('только по запросу', rendered)
         with self.assertRaises(ValueError):

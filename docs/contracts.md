@@ -116,8 +116,7 @@ repository-playbook lookup has been removed. New configuration must use
 schema_version 2 and private persona files.
 
 The listing/persona language field is the language of outgoing chat text, not
-the language being taught (for example, Russian for a Russian-language Avito
-conversation about Slovak lessons).
+the language being taught. The current enabled persona sends Slovak replies.
 
 `sales_engine.py` is the project-owned business layer. It receives a typed
 `SalesRuntimeContext` maintained by trusted application logic and returns a
@@ -146,7 +145,7 @@ to `CommunicationRequest`, maps the configured voice profile, and invokes
 generation. It must not contain sales decisions or independently change offer
 terms. The framework's internal planner can tune response format/length, but
 the commercial action and constraints come from SalesPlan. The Worker remains
-responsible for verified reading, durable state, review, approval and delivery.
+responsible for verified reading, durable state and delivery.
 
 Price precedence is: already quoted price -> explicit runtime override -> listing
 offer -> positive integer `facts.price_rub`. If no approved price exists, the
@@ -160,9 +159,12 @@ already used follow-up block the corresponding follow-up task.
 Store persists the typed SalesRuntimeContext in a dedicated SQLite row keyed by
 chat ID and listing ID. Saving requires an ingested verified chat and a matching
 listing route; changing the listing or making the route unresolved invalidates
-the stored state. Missing state is returned as absent, never guessed. This is
-durable storage only: the current live reader does not automatically extract
-goal, price acceptance, refusal, contact or scheduling facts from buyer messages.
+the stored state. Missing state is returned as absent, never guessed. The Sales
+Engine derives limited goal, contact request/receipt and prior-price-response
+signals from the verified recent transcript to prevent repeated asks. It does
+not retain handles or extracted customer text. Price acceptance, availability,
+confirmed slots, level, refusal and opt-out are not inferred from arbitrary
+free text.
 
 The shared private sales strategy and selected persona instructions are included
 in the SalesPlan's trusted business rules, not embedded into the bounded JSON

@@ -40,6 +40,7 @@ class GeneratedMessageGuardTests(unittest.TestCase):
             "Skúšobná hodina je bezplatná. Kedy vám vyhovuje pokračovať?",
             kind="followup",
         )
+        validate_generated_body("Cena je 987 ₽ za lekciu.", kind="reply")
 
 
 class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):

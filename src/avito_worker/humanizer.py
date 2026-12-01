@@ -129,7 +129,7 @@ def build_humanizer_request(listing, conversation, sales_plan):
         ask_question_override=sales_plan.action in {
             "answer_and_discover_goal", "clarify_need", "coordinate_time",
             "move_to_scheduling", "offer_trial", "handle_price_objection",
-            "continue_after_quote", "one_soft_followup",
+            "answer_price_question", "continue_after_quote", "one_soft_followup",
         },
     )
 
@@ -145,6 +145,7 @@ def build_chat_reply_request(listing, conversation, runtime_context=None):
         listing,
         runtime_context,
         latest_message=history[-1][1],
+        conversation=history,
     )
     return build_humanizer_request(listing, history, plan)
 

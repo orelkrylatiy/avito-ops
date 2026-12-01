@@ -72,7 +72,9 @@ def make_chat_handler(
                 if existing and existing["status"] != "pending":
                     counts["skipped"] += 1
                     return
-                plan = engine.plan_reply(listing, state, latest_message=latest.text)
+                plan = engine.plan_reply(
+                    listing, state, latest_message=latest.text, conversation=history,
+                )
                 if not plan.allowed:
                     counts["skipped"] += 1
                     LOGGER.info("autonomous_reply_skipped reason=%s", plan.block_reason)

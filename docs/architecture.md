@@ -141,8 +141,12 @@ must remain external data.
 
 `store.py` persists typed state per verified chat/listing. It invalidates state
 if the chat is ingested under another listing or its cached listing route changes.
-State is currently supplied explicitly; the live reader does not extract goal,
-level, price acceptance, refusal, contact or scheduling facts.
+The live reader verifies and supplies the transcript. Sales Engine derives only
+limited goal/contact/previous-price-response markers from those verified recent
+turns to avoid asking the same question twice; it does not persist handles or
+customer text from those heuristics. Price acceptance, availability, confirmed
+slots, level and refusal still require explicit trusted state or deterministic
+signals.
 
 `humanizer.py` validates the message envelope, maps the SalesPlan into
 `CommunicationRequest`, maps the configured voice profile and invokes the

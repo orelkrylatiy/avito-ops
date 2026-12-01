@@ -167,6 +167,13 @@ single-use outbox and visible stable outgoing IDs.
 
 The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
 
+For the enabled Slovak persona, the first substantive reply asks about the
+customer's goal when it is not already clear and requests the customer's own
+Telegram username. A first direct price question gets an explanation that the
+price depends on goal and lesson volume and a Telegram handoff; a repeated direct
+price question may receive the configured exact price. Telegram is not combined
+with a scheduling request.
+
 For a redacted example of the exact request structure prepared from a live,
 verified conversation (without calling the provider), see the live run report.
 
@@ -177,7 +184,15 @@ validation and safety constraints.
 
 Runtime state is persisted only when explicitly supplied for a verified chat and its current listing. Live text is passed to the Humanizer with a maximum of 50 recent messages and 24,000 characters. Do not infer price acceptance, contact receipt, available time or refusal from unverified DOM/list previews.
 
-**Conversation facts are not yet auto-extracted.** The planned default is not to add a second LLM call just to update memory. Once G2 is accepted, the preferred G4 contract is one generation call with a strict structured envelope containing the reply and a small, provenance-backed `facts_patch`. Only explicitly stated low-risk facts (goal, current level and preferred time) may be candidates for persistence. Price acceptance, availability, confirmed slots, contact state, refusal and opt-out remain governed by deterministic checks or human confirmation. If the provider cannot guarantee the structured contract, no fact patch is applied; the system must not parse arbitrary free text or silently add another model call.
+The worker derives a narrow set of repeat-prevention signals from the verified
+recent transcript: whether a goal was explicitly stated, whether Telegram was
+already requested or supplied, and whether a price explanation was already sent.
+It stores only boolean/contact-stage signals, not extracted Telegram handles or
+customer text. This is heuristic and can miss indirect wording. Other facts such
+as price acceptance, availability, confirmed slots, level, refusal and opt-out
+must not be inferred from free-form history; they stay with deterministic checks
+and explicit trusted state. The planned G4 structured `facts_patch` remains a
+separate future enhancement.
 
 **Conversation-history limit:** autonomous mode configures Humanizer to forward at most 50 recent messages / 24,000 characters. The browser reader still has to verify a stable, ordered window before any message reaches the model; a longer thread is not assumed complete.
 

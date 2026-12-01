@@ -113,7 +113,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("Не проси Telegram", rules)
         self.assertNotIn("попроси контакт клиента", rules)
 
-    def test_unknown_goal_reply_prioritizes_goal_question_before_external_contact(self):
+    def test_unknown_goal_reply_asks_goal_and_telegram_without_multiple_questions(self):
         request = build_chat_reply_request(
             self.listing(language="sk"),
             [("user", "Dobrý deň, zaujíma ma slovenčina.")],
@@ -121,7 +121,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         rules = "\n".join(request.business_rules)
         self.assertIn("один короткий вопрос о цели", rules)
-        self.assertNotIn("попроси контакт клиента", rules)
+        self.assertIn("Попроси клиента прислать свой username", rules)
+        self.assertIs(request.ask_question_override, True)
 
     def test_latest_message_intent_overrides_default_stage_action(self):
         engine = SalesEngine()
@@ -144,7 +145,10 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             state,
         )
         self.assertEqual(request.context["sales_decision"]["action"], "answer_price_question")
-        self.assertIs(request.ask_question_override, False)
+        self.assertIs(request.ask_question_override, True)
+        rules = "\n".join(request.business_rules)
+        self.assertIn("стоимость зависит от цели и объёма", rules)
+        self.assertIn("Не называй числовую цену в этом ответе в Avito", rules)
 
         objection = engine.plan_reply(
             listing,
@@ -157,6 +161,44 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         self.assertEqual(objection.action, "handle_price_objection")
         self.assertEqual(objection.message_type, "objection")
+
+    def test_verified_history_prevents_repeating_goal_or_telegram_request(self):
+        listing = self.listing(language="sk")
+        conversation = [
+            ("user", "Chcem sa učiť po slovensky kvôli práci."),
+            ("assistant", "Pošlite mi, prosím, svoj Telegram username."),
+            ("user", "Koľko to stojí?"),
+        ]
+        request = build_chat_reply_request(
+            listing, conversation, SalesRuntimeContext(stage="unknown"),
+        )
+        state = request.context["conversation_state"]
+        self.assertEqual(state["client_goal"], "stated in verified conversation history")
+        self.assertTrue(state["contact_requested"])
+        rules = "\n".join(request.business_rules)
+        self.assertNotIn("один короткий вопрос о цели", rules)
+        self.assertIn("Контакт уже запрашивали; не повторяй просьбу", rules)
+
+    def test_second_price_question_gets_configured_quote(self):
+        listing = self.listing(language="sk", offer=Offer(
+            price_rub=987,
+            price_unit="lekciu",
+            price_policy="on_request",
+            contact_policy="ask_client",
+            contact_channel="Telegram",
+        ))
+        request = build_chat_reply_request(
+            listing,
+            [
+                ("user", "Koľko stojí lekcia?"),
+                ("assistant", "Cena závisí od vášho cieľa, môžeme to prebrať cez Telegram."),
+                ("user", "Koľko stojí lekcia?"),
+            ],
+        )
+        self.assertTrue(request.context["conversation_state"]["price_question_answered"])
+        rules = "\n".join(request.business_rules)
+        self.assertIn("987 ₽ за lekciu", rules)
+        self.assertIn("Не откладывай цену до Telegram", rules)
 
     def test_latest_message_opt_out_blocks_and_refusal_closes_respectfully(self):
         engine = SalesEngine()

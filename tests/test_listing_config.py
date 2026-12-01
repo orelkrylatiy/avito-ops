@@ -32,7 +32,7 @@ class ListingRoutingTests(unittest.TestCase):
             "humanizer_profile": persona_id,
             "domain": "tutoring",
             "facts": {"teacher": "Example Teacher", "subject": "Slovak"},
-            "offer": {"price_rub": 2000, "price_unit": "час"},
+            "offer": {"price_rub": 987, "price_unit": "час"},
             "business_rules": ["Только подтвержденные условия"],
             "persona_instructions": "Позиционирование тестовой персоны.",
             "voice": {"description": "Коротко и естественно", "prefer": ["Прямой ответ"], "avoid": ["Канцелярит"]},

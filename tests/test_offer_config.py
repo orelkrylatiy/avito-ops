@@ -31,7 +31,7 @@ class OfferConfigTests(unittest.TestCase):
     def test_offer_and_voice_are_loaded_as_typed_config(self):
         listing = self.load_one(
             offer={
-                "price_rub": 2200,
+                "price_rub": 987,
                 "price_unit": None,
                 "price_policy": "on_request",
                 "trial": {"available": True, "free": True, "duration_minutes": None},
@@ -43,7 +43,7 @@ class OfferConfigTests(unittest.TestCase):
                 "avoid": ["Канцелярит"],
             },
         )
-        self.assertEqual(listing.offer.price_rub, 2200)
+        self.assertEqual(listing.offer.price_rub, 987)
         self.assertEqual(listing.offer.price_policy, "on_request")
         self.assertTrue(listing.offer.trial_available)
         self.assertTrue(listing.offer.trial_free)
@@ -62,8 +62,8 @@ class OfferConfigTests(unittest.TestCase):
     def test_invalid_offer_values_fail_closed(self):
         for offer in (
             {"price_rub": -1},
-            {"price_rub": 2200, "price_policy": "invent"},
-            {"price_rub": 2200, "counteroffer_price_rub": 2200},
+            {"price_rub": 987, "price_policy": "invent"},
+            {"price_rub": 987, "counteroffer_price_rub": 987},
             {"trial": {"available": False, "free": True}},
             {"contact": {"policy": "share_configured", "channel": "Telegram"}},
             {"unexpected": "field"},
