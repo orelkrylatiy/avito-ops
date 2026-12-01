@@ -581,6 +581,13 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("--remote-debugging-address=127.0.0.1", command)
         self.assertIn("--user-data-dir=/private/profile", command)
 
+    def test_chrome_no_sandbox_is_explicitly_configurable(self):
+        with patch.dict("os.environ", {"AVITO_CHROME_NO_SANDBOX": "true"}):
+            command = chrome_command(
+                "/usr/bin/chromium", "/private/profile", "Default", 9224
+            )
+        self.assertEqual(command[1], "--no-sandbox")
+
     def test_persistent_chrome_launcher_filters_worker_environment(self):
         command, managed = chrome_launch_command(
             "/usr/bin/google-chrome",

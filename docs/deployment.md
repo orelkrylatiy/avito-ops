@@ -59,6 +59,8 @@ At minimum configure:
   used by the running Chrome.
 - AVITO_CHROME_EXECUTABLE: optional absolute path to Chrome/Chromium when it is
   not available on PATH (for example, a managed Playwright Chromium binary).
+- AVITO_CHROME_NO_SANDBOX: opt in only when the host prevents Chromium's user
+  namespace sandbox; run the browser as a dedicated unprivileged user.
 - AVITO_EXPECTED_ACCOUNT_NAME: exact visible seller/profile name.
 - AVITO_LISTING_CONFIG_PATH: private listing-to-persona route manifest.
 - AVITO_PERSONA_DIR: private directory containing one JSON file per persona.

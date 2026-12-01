@@ -75,6 +75,8 @@ def chrome_command(
         "--no-default-browser-check",
         _MESSENGER_URL,
     ]
+    if os.environ.get("AVITO_CHROME_NO_SANDBOX", "false").strip().lower() == "true":
+        chrome.insert(1, "--no-sandbox")
     if xvfb_run:
         env_cmd = env_executable or shutil.which("env") or "/usr/bin/env"
         return [
