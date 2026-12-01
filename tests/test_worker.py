@@ -397,6 +397,37 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaisesRegex(ReconRequired, "platform event"):
             normalize_live_thread(thread)
 
+    def test_live_thread_preserves_verified_image_as_uninspected_attachment_metadata(self):
+        thread = {
+            "origin": "https://www.avito.ru",
+            "path": "/profile/messenger/channel/c-1",
+            "login_required": False, "captcha": False, "account_verified": True,
+            "loading": False, "history_loaded": True,
+            "bounded_window_verified": True,
+            "chat_id": "c-1", "listing_title": "Slovak", "listing_id": "slovak-1",
+            "root_count": 2,
+            "messages": [
+                {"kind": "conversation", "source_marker": "", "message_id": "m-1",
+                 "direction": "in", "text": "Dobrý deň", "at": "2026-01-01T10:00:00Z"},
+                {"kind": "attachment", "attachment_type": "image", "source_marker": "",
+                 "message_id": "m-2", "direction": "in", "text": "",
+                 "at": "2026-01-01T10:01:00Z", "deleted": False,
+                 "channel_matches": True, "direction_side_matches": True},
+            ],
+        }
+        chat = normalize_live_thread(thread)
+        self.assertEqual([message.message_id for message in chat.messages], ["m-1", "m-2"])
+        self.assertEqual(chat.messages[-1].direction, "in")
+        self.assertIn("image", chat.messages[-1].text)
+        self.assertIn("not inspected", chat.messages[-1].text)
+        thread["messages"][1]["channel_matches"] = False
+        with self.assertRaisesRegex(ReconRequired, "image attachment"):
+            normalize_live_thread(thread)
+        thread["messages"][1]["channel_matches"] = True
+        thread["messages"][1]["attachment_type"] = "video"
+        with self.assertRaisesRegex(ReconRequired, "image attachment"):
+            normalize_live_thread(thread)
+
     def test_live_snapshot_keeps_identical_messages_distinct_by_stable_ids(self):
         snapshot = {
             "origin": "https://www.avito.ru",

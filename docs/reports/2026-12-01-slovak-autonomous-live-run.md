@@ -9,7 +9,7 @@
 - A live scan capped at the first 50 inbox rows found all 17 exact enabled listing routes. Sixteen passed identity, direction, timestamp, ordering, and bounded-window checks. One remains blocked because its recent window contains an unsupported/deleted event; no data from that conversation is sent to generation.
 - The durable autonomous outbox records 22 confirmed live UI sends: 8 replies and 14 follow-ups. Every confirmed send has one stable visible outgoing message ID. Eight follow-up messages were subsequently removed for all in Avito's UI. Three others were already absent from the UI; Avito did not offer deletion for three remaining messages. The outbox remains an audit of attempted/confirmed sends and is not rewritten when Avito messages are deleted.
 - Eleven post-click outcomes were initially `unknown`; each was reconciled with fresh visible evidence showing exactly one new outgoing body match and stable ID before later sends. No uncertain send was retried.
-- The service is currently stopped and disabled. A script-level audit found Cyrillic in all 8 replies and 13 of 14 follow-ups, strongly indicating Russian text despite the `sk` setting. This was a script-ratio audit, not a full language detector; do not claim those messages were Slovak. VPS behavior is unverified.
+- At the time of this initial report, the service was stopped pending language fixes. A script-level audit found Cyrillic in all 8 replies and 13 of 14 follow-ups, strongly indicating Russian text despite the `sk` setting. This was a script-ratio audit, not a full language detector; do not claim those messages were Slovak. VPS behavior is unverified.
 - After the deletion work, a fresh read-only live scan ran under Xvfb: 50 unique inbox rows, 17 exact enabled routes attempted, 16 verified chats and 117 normalized messages (70 outgoing, 47 incoming; 2–17 per chat). One route remains blocked on a genuinely unsupported event. No provider generation or send occurred during this scan.
 
 ## Changes during the run
@@ -25,6 +25,17 @@
 - Follow-up scheduling now treats a sent, sending or unknown follow-up as consumed for the whole chat. The private persona delay is now 24 hours rather than 10 minutes.
 - Chrome launch uses `xvfb-run` with the same owner profile. The launcher omits `WAYLAND_DISPLAY`, adds an isolation marker, and refuses to attach to a desktop-visible Work Chrome when isolation is required. Live CDP/profile checks passed under Xvfb; the autonomous unit remains disabled pending language and generation checks.
 - The reader normalizes only conversational events into `Chat.messages`; explicit `platformMessage/text` rows are filtered before database ingestion, follow-up state checks and model context construction. Explicit Avito deletion tombstones are checked for stable ID, direction, time, channel and ordering, then omitted from stored history and model context. Tests cover system events before and after the last conversational message and deleted-message filtering.
+
+## Follow-up validation — image event
+
+The remaining route was failing because its bounded message window contained an
+image event with stable ID, sender, channel, side and timestamp, but no text node.
+The reader now preserves only a fixed “image content not inspected” marker for
+that event. The Sales Engine directs the reply to ask the customer to describe
+the image; it does not claim to view or interpret it. A subsequent read-only
+live scan verified 17 of 17 routes and one image marker across 50 inbox rows.
+No generation provider or sender was called during that scan. The systemd unit
+is enabled and is temporarily stopped during the current source update.
 - To inspect real model input without transmitting customer text, `CommunicationFramework.prepare()` was run on one freshly parsed live chat; the provider was not called. It produced 2 system messages, 7 verified conversation turns (3 seller, 4 customer), and a final one-message instruction. The prompt had the SalesPlan context sections `sales_decision`, `offer`, `conversation_state`, scheduling/timezone fields, `listing`, and `approved_facts`; system/deleted events were absent.
 
 ### Redacted request shape

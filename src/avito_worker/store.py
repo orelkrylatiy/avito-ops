@@ -148,6 +148,20 @@ CREATE TABLE IF NOT EXISTS telegram_notification_outbox (
     UNIQUE(chat_id, source_message_id),
     FOREIGN KEY(chat_id, source_message_id) REFERENCES messages(chat_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS telegram_subscribers (
+    telegram_chat_id TEXT PRIMARY KEY,
+    active INTEGER NOT NULL CHECK(active IN (0,1)),
+    updated_at_utc TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_notification_deliveries (
+    notification_id INTEGER NOT NULL REFERENCES telegram_notification_outbox(id),
+    telegram_chat_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','unknown')),
+    created_at_utc TEXT NOT NULL,
+    attempted_at_utc TEXT,
+    sent_at_utc TEXT,
+    PRIMARY KEY(notification_id, telegram_chat_id)
+);
 CREATE TRIGGER IF NOT EXISTS autonomous_outbox_immutable_body
 BEFORE UPDATE OF body, body_sha256, source_sha256 ON autonomous_outbox
 BEGIN SELECT RAISE(ABORT, 'autonomous outbox body is immutable'); END;
@@ -823,6 +837,75 @@ class Store:
         ).fetchall()
         keys = ("id", "chat_id", "source_message_id", "idempotency_key")
         return [dict(zip(keys, row)) for row in rows]
+
+    def telegram_update_offset(self) -> int:
+        row = self.db.execute("SELECT value FROM meta WHERE key='telegram_update_offset'").fetchone()
+        return int(row[0]) if row else 0
+
+    def save_telegram_update_offset(self, offset: int) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO meta(key,value) VALUES ('telegram_update_offset',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(offset),)
+            )
+
+    def set_telegram_subscriber(self, chat_id: str, *, active: bool) -> None:
+        if not chat_id or len(chat_id) > 80:
+            raise ValueError("invalid Telegram private chat ID")
+        with self.db:
+            self.db.execute(
+                "INSERT INTO telegram_subscribers(telegram_chat_id,active,updated_at_utc) "
+                "VALUES (?,?,?) ON CONFLICT(telegram_chat_id) DO UPDATE SET "
+                "active=excluded.active,updated_at_utc=excluded.updated_at_utc",
+                (chat_id, int(active), utc_now()),
+            )
+
+    def active_telegram_subscribers(self) -> list[str]:
+        rows = self.db.execute(
+            "SELECT telegram_chat_id FROM telegram_subscribers WHERE active=1 ORDER BY telegram_chat_id"
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def pending_telegram_deliveries(self, notification_id: int) -> list[str]:
+        subscribers = self.active_telegram_subscribers()
+        with self.db:
+            for recipient in subscribers:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO telegram_notification_deliveries "
+                    "(notification_id,telegram_chat_id,status,created_at_utc) VALUES (?,?,'pending',?)",
+                    (notification_id, recipient, utc_now()),
+                )
+        rows = self.db.execute(
+            "SELECT telegram_chat_id FROM telegram_notification_deliveries "
+            "WHERE notification_id=? AND status='pending' ORDER BY telegram_chat_id",
+            (notification_id,),
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def begin_telegram_delivery(self, notification_id: int, recipient: str) -> bool:
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_notification_deliveries SET status='sending',attempted_at_utc=? "
+                "WHERE notification_id=? AND telegram_chat_id=? AND status='pending'",
+                (utc_now(), notification_id, recipient),
+            )
+        return cur.rowcount == 1
+
+    def finish_telegram_delivery(self, notification_id: int, recipient: str, *, sent: bool) -> bool:
+        now = utc_now()
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_notification_deliveries SET status=?,sent_at_utc=? "
+                "WHERE notification_id=? AND telegram_chat_id=? AND status='sending'",
+                ("sent" if sent else "unknown", now if sent else None, notification_id, recipient),
+            )
+            self.db.execute(
+                "UPDATE telegram_notification_outbox SET status='sent',sent_at_utc=? WHERE id=? "
+                "AND NOT EXISTS (SELECT 1 FROM telegram_notification_deliveries "
+                "WHERE notification_id=? AND status<>'sent')",
+                (now, notification_id, notification_id),
+            )
+        return cur.rowcount == 1
 
     def begin_telegram_notification(self, item_id: int) -> bool:
         with self.db:

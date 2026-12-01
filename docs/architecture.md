@@ -35,8 +35,9 @@ Dedicated Chrome profile (owner-authenticated; CDP on loopback)
 The passive list observer remains list-only. The routed reader extracts Avito's
 stable message IDs and author/timestamp fields from the rendered React message
 objects; one live chat showed 16 unique IDs that survived refresh. The bounded
-reader passed 16 of 17 enabled Slovak dialogs; one unsupported event still
-blocks its dialog. On 2026-12-01 the sender confirmed historical live replies
+reader passed 17 of 17 enabled Slovak dialogs in a read-only scan after image
+events were represented as uninspected attachment metadata. Other unsupported
+event types still fail closed. On 2026-12-01 the sender confirmed historical live replies
 and follow-ups through fresh visible outgoing IDs. A script audit found mostly
 Cyrillic output under `sk`. Xvfb isolation and read-only parsing are
 live-verified. The owner has explicitly selected autonomous sending without

@@ -1,8 +1,8 @@
-# Linux and VPS operating plan (local worker disabled pending live verification; VPS not validated)
+# Linux and VPS operating plan (local worker review in progress; VPS not validated)
 
 ## Current readiness
 
-The local Linux worker uses the owner's manually authenticated Chrome profile. On 2026-12-01, 16 of 17 enabled routes passed read-only verification and historical live sends were confirmed by visible stable IDs. One dialog fails closed on an unsupported event. A script audit found predominantly Cyrillic outputs under the `sk` setting; the missing Slovak Humanizer policy is now fixed and covered offline. Xvfb isolation and parsing are live-verified. The local service is active; its first post-fix cycle found no eligible sends. VPS behavior remains unverified.
+The local Linux worker uses the owner's manually authenticated Chrome profile. On 2026-12-01, a read-only scan verified all 17 enabled routes, including one image event represented only as uninspected metadata. Historical live sends were confirmed by visible stable IDs. A script audit found predominantly Cyrillic outputs under the `sk` setting; the Slovak Humanizer policy is fixed and covered offline. Xvfb isolation and parsing are live-verified. The systemd unit is enabled and currently stopped during the latest source update. VPS behavior remains unverified.
 
 - `list-bootstrap`, `list-once` and `list-watch` observe visible conversation
   rows and metadata. They do not ingest message bodies or create verified
@@ -12,11 +12,10 @@ The local Linux worker uses the owner's manually authenticated Chrome profile. O
 - `./scripts/run-worker.sh monitor` remains a passive list observer; `routes`
   opens bounded dialogs to resolve ad titles; `full` sends autonomously on
   explicitly enabled Slovak routes. Opening dialogs may mark them read.
-- Stable React message IDs, author and timestamps were verified across 16
-  routed dialogs. The remaining dialog stays blocked; no partial data is used.
+- Stable React message IDs, author and timestamps were verified across all 17
+  routed dialogs. Image contents remain unread and other unsupported events fail closed.
 - The autonomous path has a durable one-click outbox and unknown-outcome
-  recovery, but its service is disabled pending the outgoing-language and
-  browser-focus fixes. Do not claim that the unsupported dialog is covered.
+  recovery. The systemd unit is enabled but stopped while current source changes are reviewed.
 - A VPS deployment has not been installed or tested.
 
 ## Principle

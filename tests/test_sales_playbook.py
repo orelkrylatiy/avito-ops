@@ -73,6 +73,20 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("Google Meet", rules)
         self.assertIn("Sales Engine приложения", rules)
 
+    def test_uninspected_image_gets_safe_clarification_action(self):
+        listing = self.listing(language="sk")
+        plan = SalesEngine().plan_reply(
+            listing,
+            SalesRuntimeContext(stage="scheduling", client_goal="štúdium"),
+            latest_message="[Avito attachment metadata: image; content not inspected]",
+        )
+        self.assertTrue(plan.allowed)
+        self.assertEqual(plan.action, "clarify_uninspected_image")
+        rules = "\n".join(plan.business_rules)
+        self.assertIn("содержимое не просматривали", rules)
+        self.assertIn("одной короткой просьбой описать", rules)
+        self.assertNotIn("Попроси клиента прислать свой username", rules)
+
     def test_humanizer_adapter_only_maps_the_sales_plan(self):
         from humanizer_framework import CommunicationFramework
 

@@ -244,6 +244,31 @@ def normalize_live_thread(snapshot: dict[str, Any]) -> Chat:
             # Keep its ID/order in live verification, but never store a deleted
             # event in the inbox or expose it to Humanizer context.
             continue
+        if kind == "attachment":
+            if (
+                raw.get("attachment_type") != "image"
+                or raw.get("source_marker")
+                or raw.get("deleted") is True
+                or not all(
+                    isinstance(raw.get(key), str) and raw[key]
+                    for key in ("message_id", "direction", "at")
+                )
+                or raw.get("direction") not in {"in", "out"}
+                or len(raw["message_id"]) > 200
+                or not _valid_timestamp(raw["at"])
+                or raw.get("channel_matches") is not True
+                or raw.get("direction_side_matches") is not True
+            ):
+                raise ReconRequired("An image attachment lacks verified identity, direction, time, or origin.")
+            if raw["message_id"] in seen_message_ids:
+                raise ReconRequired("The selected conversation contains duplicate message IDs.")
+            seen_message_ids.add(raw["message_id"])
+            converted.append(Message(
+                message_id=raw["message_id"], direction=raw["direction"],
+                text="[Avito attachment metadata: image; content not inspected]",
+                at=raw["at"],
+            ))
+            continue
         if kind != "conversation" or raw.get("source_marker") == "platformMessage/text":
             raise ReconRequired("A message has an ambiguous event type.")
         if not all(isinstance(raw.get(key), str) and raw[key] for key in ("message_id", "direction", "text", "at")):
@@ -352,7 +377,8 @@ _LIVE_THREAD_JS = r"""(arg) => {
       ? new Date(createdMs).toISOString() : '';
     return {
       kind: source ? 'platform_system' : message.isDeleted === true ? 'deleted'
-        : message.type === 'text' ? 'conversation' : 'unsupported',
+        : message.type === 'text' ? 'conversation' : message.type === 'image' ? 'attachment' : 'unsupported',
+      attachment_type: message.type === 'image' ? 'image' : '',
       source_marker: source,
       message_id: typeof message.id === 'string' ? message.id : '',
       direction,
@@ -383,10 +409,13 @@ _LIVE_THREAD_JS = r"""(arg) => {
       : message.kind === 'deleted'
         ? !message.source_marker && message.deleted && message.channel_matches && message.direction
           && message.direction_side_matches && message.message_id
+        : message.kind === 'attachment'
+          ? !message.source_marker && message.attachment_type === 'image' && !message.deleted
+            && message.channel_matches && message.direction && message.direction_side_matches && message.message_id
         : message.kind === 'conversation' && message.channel_matches && message.direction
           && message.direction_side_matches && !message.deleted && message.message_id && message.text)
-    && new Set(messages.filter(message => ['conversation', 'deleted'].includes(message.kind)).map(message => message.message_id)).size
-      === messages.filter(message => ['conversation', 'deleted'].includes(message.kind)).length
+    && new Set(messages.filter(message => ['conversation', 'deleted', 'attachment'].includes(message.kind)).map(message => message.message_id)).size
+      === messages.filter(message => ['conversation', 'deleted', 'attachment'].includes(message.kind)).length
     && timestampsValid && monotonic;
   const coverageFailureCodes = [];
   if (!(roots.length >= 50 || canLoadMore === false)) coverageFailureCodes.push('short_window_with_more_or_unknown_history');
@@ -395,15 +424,15 @@ _LIVE_THREAD_JS = r"""(arg) => {
   if (owners.length !== 1) coverageFailureCodes.push('owner_identity_mismatch');
   if (messages.some(message => message.kind === 'unknown')) coverageFailureCodes.push('unknown_event');
   if (messages.some(message => message.kind === 'unsupported')) coverageFailureCodes.push('unsupported_event');
-  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && !message.channel_matches)) coverageFailureCodes.push('channel_identity_mismatch');
-  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && !message.direction)) coverageFailureCodes.push('direction_unverified');
-  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && !message.direction_side_matches)) coverageFailureCodes.push('message_side_mismatch');
-  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && message.direction === 'in' && message.side === 'right')) coverageFailureCodes.push('incoming_on_right');
-  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && message.direction === 'out' && message.side === 'left')) coverageFailureCodes.push('outgoing_on_left');
-  if (messages.some(message => ['conversation', 'deleted'].includes(message.kind) && !message.side)) coverageFailureCodes.push('message_side_unrecognized');
+  if (messages.some(message => ['conversation', 'deleted', 'attachment'].includes(message.kind) && !message.channel_matches)) coverageFailureCodes.push('channel_identity_mismatch');
+  if (messages.some(message => ['conversation', 'deleted', 'attachment'].includes(message.kind) && !message.direction)) coverageFailureCodes.push('direction_unverified');
+  if (messages.some(message => ['conversation', 'deleted', 'attachment'].includes(message.kind) && !message.direction_side_matches)) coverageFailureCodes.push('message_side_mismatch');
+  if (messages.some(message => ['conversation', 'deleted', 'attachment'].includes(message.kind) && message.direction === 'in' && message.side === 'right')) coverageFailureCodes.push('incoming_on_right');
+  if (messages.some(message => ['conversation', 'deleted', 'attachment'].includes(message.kind) && message.direction === 'out' && message.side === 'left')) coverageFailureCodes.push('outgoing_on_left');
+  if (messages.some(message => ['conversation', 'deleted', 'attachment'].includes(message.kind) && !message.side)) coverageFailureCodes.push('message_side_unrecognized');
   if (messages.some(message => message.kind === 'conversation' && (!message.message_id || !message.text))) coverageFailureCodes.push('missing_message_identity_or_text');
-  if (new Set(messages.filter(message => ['conversation', 'deleted'].includes(message.kind)).map(message => message.message_id)).size
-      !== messages.filter(message => ['conversation', 'deleted'].includes(message.kind)).length) coverageFailureCodes.push('duplicate_message_id');
+  if (new Set(messages.filter(message => ['conversation', 'deleted', 'attachment'].includes(message.kind)).map(message => message.message_id)).size
+      !== messages.filter(message => ['conversation', 'deleted', 'attachment'].includes(message.kind)).length) coverageFailureCodes.push('duplicate_message_id');
   if (!timestampsValid) coverageFailureCodes.push('timestamp_invalid');
   if (!monotonic) coverageFailureCodes.push('message_order_invalid');
   return {

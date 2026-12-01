@@ -14,7 +14,7 @@ Build a local-first Avito Messenger worker for the owner's manually authenticate
 
 ## Live status (2026-12-01)
 
-On 2026-12-01, the visible Avito account matched the configured owner identity and 16 of 17 exact enabled listing dialogs passed the bounded reader. A post-deletion read-only scan under Xvfb again verified 16 routes and 117 messages; one remains blocked on a genuinely unsupported event. The local outbox records 22 sends (8 replies, 14 follow-ups); uncertain post-click outcomes were reconciled from fresh visible stable outgoing IDs. A script audit found predominantly Cyrillic outputs despite the `sk` setting. Eight follow-ups were deleted for all through Avito's UI; three more were already absent from the UI and Avito did not offer deletion for three others. Xvfb isolation, account checks and parsing are live-verified; the systemd service remains disabled pending live generation/language verification. The VPS remains unverified.
+On 2026-12-01, the visible Avito account matched the configured owner identity. The first bounded scan passed 16 of 17 dialogs because one contained an image event. The adapter now preserves that event only as a stable, timestamped attachment marker and never reads image content. A subsequent read-only scan under Xvfb verified 17 of 17 routes and one image marker across 50 inbox rows. The local outbox records 22 historical sends (8 replies, 14 follow-ups); uncertain post-click outcomes were reconciled from fresh visible stable outgoing IDs. A script audit found predominantly Cyrillic outputs despite the `sk` setting. Eight follow-ups were deleted for all through Avito's UI; three more were already absent from the UI and Avito did not offer deletion for three others. Xvfb isolation, account checks and bounded parsing are live-verified. The systemd unit is enabled and was stopped temporarily for this parser update. The VPS remains unverified.
 
 The latest issue is in `_thread_snapshot()` / routed-thread loading. Debug without printing customer text, names, chat IDs, message IDs, cookies or provider output. Do not weaken stable identity, account, direction, timestamp, ordering or bounded-window checks to make the scan pass.
 
@@ -32,9 +32,9 @@ The latest issue is in `_thread_snapshot()` / routed-thread loading. Debug witho
 
 ## Ongoing live checks
 
-1. Keep the one unsupported/deleted dialog blocked; do not infer missing content or direction.
+1. Images are represented as uninspected attachment markers; keep all other unsupported/deleted events blocked and do not infer missing content or direction.
 2. Keep the configured route language `sk`; Humanizer now has an explicit Slovak policy and the sender blocks Cyrillic, Czech-specific, and unmarked Latin output. Monitor the first eligible generation and send evidence.
-3. Keep the dedicated Work Chrome under Xvfb and verify CDP/profile/account identity and live message parsing without starting the autonomous service.
+3. Keep the dedicated Work Chrome under Xvfb; the latest read-only scan verified CDP/profile/account identity and all 17 configured routes. Start the autonomous service after the current code review is complete.
 4. Reconcile any post-click uncertainty from fresh visible UI evidence before continuing; never retry an unknown send.
 5. Follow the private playbook's username timing rule.
 

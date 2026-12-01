@@ -17,6 +17,12 @@ classified as `platform_system` only when its observed source marker is
 This is an offline normalization contract, not a claim that the live browser
 reader can currently classify every Avito system event or collect complete history.
 
+Live image messages are retained only when Avito exposes a stable message ID,
+sender direction, channel match, ordering and timestamp. Their model context is a
+fixed marker stating that an image was attached and its content was not inspected;
+the worker does not download the image, infer its contents or claim to have seen it.
+Other non-text event types remain unsupported and fail closed.
+
 This model is an initial contract; future parsing may introduce an explicit source timestamp, attachments, pagination cursor and account ID **with backward-compatible migration**.
 
 ## Mandatory evidence before returning an empty list
@@ -55,9 +61,20 @@ message text to appear in the thread and the composer to clear. This UI evidence
 is sufficient only for a manually selected test send, not for automatic reply
 processing or production delivery guarantees.
 
-## Telegram contract (future)
+## Telegram new-message notifications
 
-Transport-neutral lead event: `source=avito`, stable `chat_id`, optional `listing_id`, last-inbound ID, preview (PII-minimized), status, `observed_at`. Store an idempotency key before posting to Telegram. Never post raw browser session data or secret-bearing URLs.
+After verified ingestion, each newly seen inbound stable message ID creates one
+durable `telegram_notification_outbox` row. Historical bootstrap never creates
+notifications. Repeated polls use the `(chat_id, source_message_id)` uniqueness
+constraint and cannot enqueue duplicates. Telegram delivery requires
+`AVITO_TELEGRAM_BOT_TOKEN` and `AVITO_TELEGRAM_CHAT_ID`.
+
+Notifications contain a generic new-message alert and an Avito chat link. They
+never include buyer text, buyer name, message IDs, or browser/session data. The
+deterministic idempotency key is stored before network delivery. The sender
+records `sending` before its single attempt; confirmed responses become `sent`,
+and ambiguous/network-failed responses become `unknown` and are never retried
+automatically because Telegram's send endpoint has no idempotency guarantee.
 
 ## Listing contract
 
@@ -174,10 +191,10 @@ context. The adapter forwards those rules without making business decisions.
 at most 50 recent messages / 24,000 characters. This does not claim complete
 thread history; the browser must first verify the bounded ordered window.
 
-The synthetic command remains an offline check. Live verification on 2026-12-01
-passed 16 of 17 enabled Slovak dialogs and confirmed live sends through visible
-stable outgoing IDs. One unsupported/deleted recent event still blocks its chat;
-fixture results alone do not establish coverage for that dialog or VPS use.
+The synthetic command remains an offline check. A read-only live scan on
+2026-12-01 passed 17 of 17 enabled Slovak dialogs after recognizing one image
+attachment as uninspected metadata. This scan did not call a generation provider
+or send a message; VPS behavior remains unverified.
 
 ## Conversation facts and memory updates (planned, not implemented)
 

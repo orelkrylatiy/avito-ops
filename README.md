@@ -23,13 +23,14 @@ Small, local-first project for the owner of an Avito account. **No Avito Develop
   approved context, voice profile and conversation, then generates text through a provider.
 
 The live UI exposes stable message IDs, author IDs and timestamps in rendered
-React message objects. A bounded live sweep read 16 of 17 enabled Slovak
-dialogs; one dialog still fails closed on a recent unsupported/deleted event.
+React message objects. A bounded live sweep read all 17 of 17 enabled Slovak
+dialogs after adding guarded metadata handling for image attachments. Image
+content is not downloaded or interpreted; other non-text event types still fail closed.
 Twenty-two sends were confirmed earlier, but a script audit found predominantly
 Cyrillic text despite the `sk` setting. Eight follow-ups have since been deleted
 for all in Avito; three more were already absent from the UI and Avito offered
-no delete action for three other messages. The worker remains stopped while the
-new language, sales-copy, follow-up and isolated-browser guards are verified.
+no delete action for three other messages. The systemd unit is enabled and is
+currently stopped while the latest source changes are reviewed and pushed.
 Details and limits are in the [latest live run report](docs/reports/2026-12-01-slovak-autonomous-live-run.md).
 
 The passive list observer does not read messages. The autonomous Slovak path
@@ -362,14 +363,13 @@ This command uses the framework's local `MockProvider` and synthetic text only;
 it prints status and validation metadata, never sends a message, and does not
 select a live model provider.
 
-For new-message Telegram alerts, set `AVITO_TELEGRAM_BOT_TOKEN` and
-`AVITO_TELEGRAM_CHAT_ID` in the ignored `.env.local`. A verified first-seen
-inbound creates a durable notification; bootstrap history does not. Alerts
-contain a generic notice and a direct Avito chat link, never buyer text or name.
-Each notification gets one delivery attempt; ambiguous outcomes are recorded as
-unknown and are not retried. With either setting absent, nothing is sent and
-outbox events remain pending. `avito-worker telegram-dry-run` remains a
-metadata-only preview.
+For new-message Telegram alerts, set `AVITO_TELEGRAM_BOT_TOKEN` in the ignored
+`.env.local`. Each person subscribes by sending `/start` privately to the bot and
+opts out with `/stop`. A verified first-seen inbound creates a durable alert;
+bootstrap history does not. Alerts contain a generic notice and direct Avito
+chat link, never buyer text or name. Delivery gets one attempt per subscriber;
+ambiguous outcomes are recorded as unknown and are not retried.
+`avito-worker telegram-dry-run` remains a metadata-only preview.
 
 For the authorized Work Chrome, load the ignored local configuration with
 `set -a; source .env.local; set +a`, then run

@@ -312,10 +312,15 @@ class SalesEngine:
             raise ValueError("latest incoming message must be non-empty text")
 
         intent = self._detect_buyer_intent(latest_message or "")
+        is_uninspected_image = latest_message == (
+            "[Avito attachment metadata: image; content not inspected]"
+        )
         if intent == "opt_out":
             return self._blocked(state, "client_opted_out")
         if state.client_refused or intent == "refusal":
             action, message_type = "respect_refusal", "chat_reply"
+        elif is_uninspected_image:
+            action, message_type = "clarify_uninspected_image", "chat_reply"
         elif intent == "price_objection" and state.price_state in {"quoted", "declined"}:
             action, message_type = "handle_price_objection", "objection"
         elif intent == "price_question":
@@ -447,8 +452,16 @@ class SalesEngine:
                 buyer_intent == "price_question" and not state.price_question_answered
             ),
         )
-        self._scheduling_rules(rules, state)
-        self._contact_rules(rules, offer, state, action=action)
+        if action == "clarify_uninspected_image":
+            rules.append(
+                "Последнее сообщение — вложение-изображение; его содержимое не просматривали. "
+                "Не делай выводов о картинке и не утверждай, что видел её. Ответь на словацком "
+                "одной короткой просьбой описать, что на изображении. Не задавай в этом сообщении "
+                "вопрос о цели, цене, времени и не проси Telegram."
+            )
+        else:
+            self._scheduling_rules(rules, state)
+            self._contact_rules(rules, offer, state, action=action)
         if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
             rules.append(
                 "Продолжай продажный диалог: после прямого ответа задай ровно один "
