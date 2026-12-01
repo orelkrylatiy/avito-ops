@@ -51,3 +51,32 @@ but it does not fix message identity, direction, or timezone. The current live
 DOM cannot safely feed a reply/follow-up pipeline that deduplicates messages
 and knows which seller message the customer ignored. The live reader remains
 fail-closed; no message was sent.
+
+## Expanded sample — 17 Slovak dialogs
+
+At the owner's request to inspect roughly 30–50 dialogs, the live list was
+rechecked and all 17 currently visible rows matching the configured Slovak
+listing title/aliases were opened sequentially for DOM-only structural
+inspection. Channel route and row IDs matched before navigation. The Worker
+was stopped during this one-process browser session and restarted afterward.
+
+- 17/17 dialogs reached `messagesHistory/list`; 0 failed.
+- The bounded loader inspected at most 50 rendered message roots per dialog.
+  Across all dialogs it saw 131 roots total; **0 dialogs had 30 roots**, so the
+  rendered windows were all shorter than the requested 30–50 range.
+- 131/131 roots exposed `time[datetime]`; 0/131 carried an explicit timezone.
+  DOM timestamps were nondecreasing in all 17 samples.
+- No root or descendant in any of the 17 dialogs exposed an ID-like attribute.
+- Side/receipt/avatar clues were present (64 left-class roots, 67 right-class
+  roots, 66 seller-receipt roots and 53 avatar-marker roots). These remain
+  presentation markers; this sample does not establish a durable direction
+  contract across edit/reorder/refresh/system events.
+- The only retained output was aggregate counts. No message bodies, channel
+  IDs, buyer names or timestamp values were printed or committed. The visual
+  recording is outside Git with mode `0600` at
+  `/home/maxim/playwright-lab/recordings/2026-12-01-avito-slovak-17-dialogs-dom.webm`.
+
+This larger sample confirms that a 30–50-dialog sweep is possible for the 17
+currently matched Slovak rows, but it does not provide stable message identity,
+timezone-safe send time, or verified direction. No production reply or
+follow-up was sent.
