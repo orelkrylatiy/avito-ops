@@ -5,9 +5,19 @@ from .store import Store
 
 
 async def run_once(
-    reader: ChatReader, store: Store, *, bootstrap: bool = False
+    reader: ChatReader,
+    store: Store,
+    *,
+    bootstrap: bool = False,
+    listings: dict | None = None,
 ) -> dict[str, int]:
     snapshots = await reader.read_chats()
     # Do not silently interpret an empty list as normal until the live adapter
     # explicitly verifies that the page loaded and the inbox really is empty.
-    return store.ingest(snapshots, bootstrap=bootstrap)
+    result = store.ingest(snapshots, bootstrap=bootstrap)
+    result["followup_plans_created"] = (
+        0
+        if bootstrap or not listings
+        else store.plan_observed_followups(snapshots, listings)
+    )
+    return result

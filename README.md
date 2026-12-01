@@ -102,7 +102,7 @@ browser. The production live reader still refuses incomplete conversation data.
 | Command | Behavior |
 | --- | --- |
 | `bootstrap --fixture FILE` | First-time historical snapshot; creates **zero** review tasks |
-| `once --fixture FILE` | Ingest changed snapshot and create tasks for new inbound last messages |
+| `once --fixture FILE` | Ingest changed snapshot, create tasks for new inbound messages and eligible follow-up schedules |
 | `watch --fixture FILE --interval 900` | Repeat offline tests at interval (>=60 seconds) |
 | `tasks` | List review task IDs and chat IDs, not private message texts |
 | `probe-cdp --cdp URL` | Connectivity and count of Avito tabs, nothing more |
@@ -140,6 +140,15 @@ Sales policy lives in Avito Ops, not in Humanizer:
 - `store.py` persists the typed SalesRuntimeContext per verified chat/listing in SQLite. State is invalidated when the listing route changes.
 - `humanizer.py` is a thin adapter. It maps the already prepared SalesPlan to Humanizer's `CommunicationRequest`, maps the voice profile and conversation messages, and invokes text generation. It does not choose price, discount, sales stage, trial terms or follow-up eligibility.
 - The Worker remains responsible for verified reading, persistence, approval and any future sending. The current implementation does not connect generation to live chats or the sender.
+
+`once` also creates a follow-up schedule when a verified, post-bootstrap seller
+message is the latest message in a fully read conversation, the routed listing
+and follow-up are enabled, the outgoing timestamp has a timezone, and the latest
+buyer message is not an opt-out or refusal. A later incoming message cancels the
+schedule. Quiet hours and the configured delay determine its due time. This is
+schedule creation only: it does not generate a draft or send a follow-up. The
+current live reader still fails closed, and Ilya's private listing/follow-up
+flags remain disabled.
 
 The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
 

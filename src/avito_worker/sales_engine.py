@@ -354,6 +354,12 @@ class SalesEngine:
         history = self._validate_history(conversation)
         if history[-1][0] != "assistant" or not any(role == "user" for role, _ in history):
             return self._blocked(state, "followup_requires_unanswered_outbound", followup=True)
+        latest_inbound = next(text for role, text in reversed(history) if role == "user")
+        intent = self._detect_buyer_intent(latest_inbound)
+        if intent == "opt_out":
+            return self._blocked(state, "client_opted_out", followup=True)
+        if intent == "refusal":
+            return self._blocked(state, "client_refused", followup=True)
         return self._build_plan(
             listing,
             state,

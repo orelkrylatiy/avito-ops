@@ -40,6 +40,11 @@ def parser() -> argparse.ArgumentParser:
             default=os.environ.get("AVITO_EXPECTED_ACCOUNT_NAME"),
             help="Exact visible seller/profile name; required for live inbox verification",
         )
+        cmd.add_argument(
+            "--listing-config",
+            default=os.environ.get("AVITO_LISTING_CONFIG_PATH", ".avito-local/listings.json"),
+            help="Private listing/persona routing used for follow-up eligibility",
+        )
         if name == "watch":
             cmd.add_argument("--interval", type=int, default=900)
     for name in ("list-bootstrap", "list-once", "list-watch"):
@@ -363,6 +368,13 @@ async def execute(args: argparse.Namespace) -> None:
             if args.fixture
             else CDPReader(cdp_url, expected_account_name=args.expected_account_name)
         )
+        listing_config_path = Path(args.listing_config)
+        if listing_config_path.exists():
+            from .listing_config import load_listings
+
+            listings = load_listings(listing_config_path)
+        else:
+            listings = {}
         if cdp_url:
             session = await ensure_messenger_open(
                 cdp_url,
@@ -379,13 +391,19 @@ async def execute(args: argparse.Namespace) -> None:
         if args.action == "watch" and args.interval < 60:
             raise ValueError("Watch interval must be >=60 seconds")
         while True:
-            result = await run_once(reader, store, bootstrap=args.action == "bootstrap")
+            result = await run_once(
+                reader,
+                store,
+                bootstrap=args.action == "bootstrap",
+                listings=listings,
+            )
             LOGGER.info(
-                "worker_pass action=%s chats=%d new_messages=%d review_tasks=%d",
+                "worker_pass action=%s chats=%d new_messages=%d review_tasks=%d followup_plans_created=%d",
                 args.action,
                 result["chats"],
                 result["new_messages"],
                 result["review_tasks"],
+                result["followup_plans_created"],
             )
             print(json.dumps(result, ensure_ascii=False), flush=True)
             if args.action != "watch":

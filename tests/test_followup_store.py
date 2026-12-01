@@ -1,15 +1,77 @@
+import asyncio
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from avito_worker.listing_config import Listing
+from avito_worker.core import run_once
 from avito_worker.models import Chat, Message
 from avito_worker.store import Store
 from avito_worker.followup import prepare_due_draft
 
 
 class FollowupStoreTests(unittest.TestCase):
+    def test_worker_cycle_plans_after_new_outbound_and_cancels_on_inbound(self):
+        sent_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=2)
+        bootstrap_in = sent_at - timedelta(minutes=30)
+        bootstrap_out = sent_at - timedelta(minutes=28)
+        listing = Listing(
+            '1', 'Slovak', 'sk', 'ilya', True, 'Europe/Moscow',
+            follow_up_enabled=True, follow_up_delay_minutes=10,
+            quiet_hours_enabled=False,
+        )
+        baseline = Chat('chat', 'student', (
+            Message('in1', 'in', 'Dobrý deň, mám záujem.', bootstrap_in.isoformat()),
+            Message('out0', 'out', 'Dobrý deň!', bootstrap_out.isoformat()),
+        ), listing_id='1')
+        replied = Chat('chat', 'student', baseline.messages + (
+            Message('out1', 'out', 'Môžeme pokračovať v slovenčine.', sent_at.isoformat()),
+        ), listing_id='1')
+
+        class Reader:
+            def __init__(self, chat):
+                self.chat = chat
+
+            async def read_chats(self):
+                return [self.chat]
+
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            asyncio.run(run_once(Reader(baseline), store, bootstrap=True, listings={'1': listing}))
+            created = asyncio.run(run_once(Reader(replied), store, listings={'1': listing}))
+            self.assertEqual(created['followup_plans_created'], 1)
+            due = datetime.fromisoformat(
+                store.db.execute('SELECT scheduled_at_utc FROM followup_plans').fetchone()[0]
+            )
+            self.assertEqual(due, sent_at + timedelta(minutes=10))
+            repeated = asyncio.run(run_once(Reader(replied), store, listings={'1': listing}))
+            self.assertEqual(repeated['followup_plans_created'], 0)
+            ignored = Chat('chat', 'student', replied.messages + (
+                Message('in2', 'in', 'Ďakujem, ozvem sa neskôr.',
+                        (sent_at + timedelta(minutes=5)).isoformat()),
+            ), listing_id='1')
+            asyncio.run(run_once(Reader(ignored), store, listings={'1': listing}))
+            self.assertEqual(store.followup_plans()[0]['status'], 'cancelled')
+            store.close()
+
+    def test_worker_cycle_never_plans_after_slovak_refusal_or_opt_out(self):
+        from avito_worker.sales_engine import SalesEngine, SalesRuntimeContext
+
+        listing = Listing('1', 'Slovak', 'sk', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)
+        for inbound, reason in (
+            ('Prosím, nepíšte mi.', 'client_opted_out'),
+            ('Ďakujem, nemám záujem.', 'client_refused'),
+        ):
+            with self.subTest(inbound=inbound):
+                plan = SalesEngine().plan_followup(
+                    listing,
+                    SalesRuntimeContext(),
+                    [('user', inbound), ('assistant', 'Rozumiem.')],
+                )
+                self.assertFalse(plan.allowed)
+                self.assertEqual(plan.block_reason, reason)
+
     def test_due_candidates_after_restart_require_current_listing_and_fresh_check(self):
         from dataclasses import replace
         listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)

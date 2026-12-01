@@ -317,6 +317,76 @@ class Store:
             )
             return cursor.rowcount == 1
 
+    def plan_observed_followups(self, chats: list[Chat], listings: dict) -> int:
+        """Schedule at most one plan for a verified post-bootstrap seller reply.
+
+        The reader must supply stable message IDs, explicit direction and
+        timezone-aware timestamps. Historical bootstrap messages are excluded.
+        This only creates a due-time plan; it never generates or sends text.
+        """
+        from .sales_engine import SalesEngine
+
+        bootstrap_row = self.db.execute(
+            "SELECT value FROM meta WHERE key='bootstrapped'"
+        ).fetchone()
+        if not bootstrap_row:
+            return 0
+        try:
+            bootstrapped_at = datetime.fromisoformat(bootstrap_row[0])
+            if bootstrapped_at.tzinfo is None or bootstrapped_at.utcoffset() is None:
+                return 0
+            bootstrapped_at = bootstrapped_at.astimezone(UTC)
+        except (TypeError, ValueError):
+            return 0
+
+        engine = SalesEngine()
+        planned = 0
+        for chat in chats:
+            if not chat.messages or chat.messages[-1].direction != "out":
+                continue
+            listing = listings.get(chat.listing_id)
+            if listing is None or listing.id != chat.listing_id:
+                continue
+            outbound = chat.messages[-1]
+            row = self.db.execute(
+                "SELECT sent_at, observed_at FROM messages "
+                "WHERE chat_id=? AND message_id=? AND direction='out'",
+                (chat.chat_id, outbound.message_id),
+            ).fetchone()
+            if not row or not row[0] or not row[1]:
+                continue
+            try:
+                sent_at = datetime.fromisoformat(row[0])
+                observed_at = datetime.fromisoformat(row[1])
+                if any(value.tzinfo is None or value.utcoffset() is None
+                       for value in (sent_at, observed_at)):
+                    continue
+                if sent_at.astimezone(UTC) <= bootstrapped_at or observed_at.astimezone(UTC) <= bootstrapped_at:
+                    continue
+            except (TypeError, ValueError):
+                continue
+
+            state = self.load_sales_state(
+                chat_id=chat.chat_id, listing_id=listing.id
+            )
+            conversation = [
+                ("user" if message.direction == "in" else "assistant", message.text)
+                for message in chat.messages
+            ]
+            plan = engine.plan_followup(listing, state, conversation)
+            if not plan.allowed:
+                continue
+            if self.plan_followup(
+                chat_id=chat.chat_id,
+                listing=listing,
+                outbound_message_id=outbound.message_id,
+                history_complete=True,
+                latest_message_id=outbound.message_id,
+                eligible=True,
+            ):
+                planned += 1
+        return planned
+
     def cancel_followups(self, chat_id: str) -> int:
         """Cancel pending plans after inbound, opt-out, or manual intervention."""
         with self.db:
