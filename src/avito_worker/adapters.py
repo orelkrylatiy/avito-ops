@@ -1,5 +1,6 @@
 """Browser transport boundary; no Dev API, undocumented request replay or stealth."""
 
+import asyncio
 import json
 import hashlib
 import re
@@ -32,15 +33,20 @@ _INSTALL_INBOX_OBSERVER_JS = r"""({topRows}) => {
       })
   );
   let state = window.__avitoWorkerInboxObserver;
-  if (!state || state.root !== root) {
+  if (!state || state.root !== root || state.apiVersion !== 2) {
     state?.observer?.disconnect();
-    state = {root, snapshot: '', version: 0, waiters: [], observer: null};
+    state = {root, apiVersion: 2, snapshot: '', version: 0, nextWaiterId: 0,
+      waiters: new Map(), pending: new Map(), observer: null};
     state.observer = new MutationObserver(() => {
       const current = snapshot();
       if (current === state.snapshot) return;
       state.snapshot = current;
       state.version += 1;
-      for (const resolve of state.waiters.splice(0)) resolve('mutation');
+      for (const [id, resolve] of state.waiters.entries()) {
+        state.waiters.delete(id);
+        state.pending.delete(id);
+        resolve('mutation');
+      }
     });
     state.observer.observe(root, {
       subtree: true, childList: true, characterData: true, attributes: true,
@@ -53,22 +59,31 @@ _INSTALL_INBOX_OBSERVER_JS = r"""({topRows}) => {
   return {ok: true, version: state.version};
 }"""
 
-_WAIT_FOR_INBOX_OBSERVER_JS = r"""({version, timeoutMs}) => new Promise(resolve => {
+_START_INBOX_OBSERVER_WAIT_JS = r"""({version}) => {
   const state = window.__avitoWorkerInboxObserver;
-  if (!state || state.version > version) return resolve('mutation');
-  let finished = false;
-  const finish = reason => {
-    if (finished) return;
-    finished = true;
-    clearTimeout(timer);
-    const index = state.waiters.indexOf(onMutation);
-    if (index >= 0) state.waiters.splice(index, 1);
-    resolve(reason);
-  };
-  const onMutation = () => finish('mutation');
-  const timer = setTimeout(() => finish('timeout'), timeoutMs);
-  state.waiters.push(onMutation);
-})"""
+  if (!state || state.version > version) return {reason: 'mutation'};
+  const id = ++state.nextWaiterId;
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  state.waiters.set(id, resolve);
+  state.pending.set(id, promise);
+  return {id};
+}"""
+
+_AWAIT_INBOX_OBSERVER_WAIT_JS = r"""(id) => {
+  const state = window.__avitoWorkerInboxObserver;
+  return state?.pending.get(id) || Promise.resolve('cancelled');
+}"""
+
+_CANCEL_INBOX_OBSERVER_WAIT_JS = r"""(id) => {
+  const state = window.__avitoWorkerInboxObserver;
+  const resolve = state?.waiters.get(id);
+  if (resolve) {
+    state.waiters.delete(id);
+    state.pending.delete(id);
+    resolve('cancelled');
+  }
+}"""
 
 
 def _row_needs_read(
@@ -780,10 +795,20 @@ class LiveCDPReader:
                 )
                 if observer.get("ok") is not True:
                     raise ReconRequired("The Avito inbox list DOM is unavailable for observation.")
-                return await page.evaluate(
-                    _WAIT_FOR_INBOX_OBSERVER_JS,
-                    {"version": observer["version"], "timeoutMs": timeout_seconds * 1000},
+                waiter = await page.evaluate(
+                    _START_INBOX_OBSERVER_WAIT_JS, {"version": observer["version"]}
                 )
+                if waiter.get("reason"):
+                    return str(waiter["reason"])
+                pending = asyncio.create_task(
+                    page.evaluate(_AWAIT_INBOX_OBSERVER_WAIT_JS, waiter["id"])
+                )
+                try:
+                    return await asyncio.wait_for(pending, timeout=timeout_seconds)
+                except asyncio.TimeoutError:
+                    await page.evaluate(_CANCEL_INBOX_OBSERVER_WAIT_JS, waiter["id"])
+                    await pending
+                    return "timeout"
             finally:
                 await browser.close()
 
