@@ -2,12 +2,46 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from avito_worker.humanizer import build_followup_request
 from avito_worker.listing_config import load_listings
 
 
 class FollowupPersonaTests(unittest.TestCase):
+    def test_russian_draft_gets_one_slovak_only_regeneration(self):
+        from avito_worker.humanizer import generate_chat_reply
+        from avito_worker.listing_config import Listing
+
+        listing = Listing(
+            "1", "Slovak", "sk", "slovak-tutor", True, "Europe/Bratislava",
+        )
+        outputs = iter(("Здравствуйте, опишите фотографию.",
+                        "Môžete mi, prosím, opísať, čo je na obrázku?"))
+        prompts = []
+
+        class Result(str):
+            valid = True
+
+        class FakeFramework:
+            def __init__(self, **_kwargs):
+                pass
+
+            def generate(self, request):
+                prompts.append(list(request.business_rules))
+                return Result(next(outputs))
+
+        with patch("humanizer_framework.CommunicationFramework", FakeFramework):
+            result = generate_chat_reply(
+                listing,
+                [("user", "[Avito attachment metadata: image; content not inspected]")],
+                provider=object(),
+            )
+
+        self.assertEqual(result, "Môžete mi, prosím, opísať, čo je na obrázku?")
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(any("Предыдущий вариант был отклонён" in rule for rule in prompts[1]))
+
     def test_system_events_are_excluded_from_both_contexts(self):
         from humanizer_framework import CommunicationFramework
         from avito_worker.humanizer import build_chat_reply_request, build_followup_request

@@ -83,7 +83,8 @@ _USERNAME_OR_TELEGRAM_LINK = re.compile(
     re.IGNORECASE,
 )
 _SLOVAK_MARKER = re.compile(
-    r"(?:[ľĺŕäô]|ďakujem|slovenčin\w*|skúšobn\w*|môž\w*|lekciu|vášho)",
+    r"(?:[ľĺŕäô]|ďakujem|dobrý\s+(?:deň|večer)|slovenčin\w*|"
+    r"skúšobn\w*|môž\w*|lekciu|vášho)",
     re.IGNORECASE,
 )
 _CZECH_MARKER = re.compile(r"[ěřů]", re.IGNORECASE)

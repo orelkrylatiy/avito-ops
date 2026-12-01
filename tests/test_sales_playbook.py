@@ -75,14 +75,14 @@ class SalesPlaybookRequestTests(unittest.TestCase):
 
     def test_uninspected_image_gets_safe_clarification_action(self):
         listing = self.listing(language="sk")
-        plan = SalesEngine().plan_reply(
+        request = build_chat_reply_request(
             listing,
+            [("user", "[Avito attachment metadata: image; content not inspected]")],
             SalesRuntimeContext(stage="scheduling", client_goal="štúdium"),
-            latest_message="[Avito attachment metadata: image; content not inspected]",
         )
-        self.assertTrue(plan.allowed)
-        self.assertEqual(plan.action, "clarify_uninspected_image")
-        rules = "\n".join(plan.business_rules)
+        self.assertEqual(request.context["sales_decision"]["action"], "clarify_uninspected_image")
+        self.assertTrue(request.ask_question_override)
+        rules = "\n".join(request.business_rules)
         self.assertIn("содержимое не просматривали", rules)
         self.assertIn("одной короткой просьбой описать", rules)
         self.assertNotIn("Попроси клиента прислать свой username", rules)

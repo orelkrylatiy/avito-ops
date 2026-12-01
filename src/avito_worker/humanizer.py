@@ -130,6 +130,7 @@ def build_humanizer_request(listing, conversation, sales_plan):
             "answer_and_discover_goal", "clarify_need", "coordinate_time",
             "move_to_scheduling", "offer_trial", "handle_price_objection",
             "answer_price_question", "continue_after_quote", "one_soft_followup",
+            "clarify_uninspected_image",
         },
     )
 
@@ -161,6 +162,8 @@ def build_followup_request(listing, conversation, runtime_context=None):
 def generate_chat_reply(listing, conversation, provider, runtime_context=None):
     """Generate a review-only text draft; never sends it to Avito."""
     from humanizer_framework import CommunicationFramework
+    from .autonomous_sender import validate_generated_body
+    from .guards import OperationBlocked
 
     # Avito replies need recent conversational context, not only the framework's
     # generic default of eight messages. The framework caps these values at 50
@@ -168,27 +171,67 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
     os.environ["HUMANIZER_MAX_HISTORY_MESSAGES"] = "50"
     os.environ["HUMANIZER_MAX_HISTORY_CHARS"] = "24000"
     request = build_chat_reply_request(listing, conversation, runtime_context)
-    result = CommunicationFramework(
+    framework = CommunicationFramework(
         provider=provider, provider_attempts=1, retry_delay_seconds=0
-    ).generate(request)
+    )
+    result = framework.generate(request)
     if not result.valid or not str(result).strip():
         raise ValueError("Humanizer returned an invalid chat reply")
-    return str(result)
+    body = str(result).strip()
+    if listing.language != "sk":
+        return body
+    try:
+        validate_generated_body(body, kind="reply")
+    except OperationBlocked as exc:
+        if "Cyrillic text" not in str(exc):
+            raise
+        request.business_rules.append(
+            "Предыдущий вариант был отклонён: он содержал кириллицу. Перепиши ответ "
+            "исключительно на словацком языке латиницей. Не переводи клиентское сообщение "
+            "на русский, не цитируй его и не используй кириллицу."
+        )
+        result = framework.generate(request)
+        if not result.valid or not str(result).strip():
+            raise ValueError("Humanizer returned an invalid Slovak retry")
+        body = str(result).strip()
+        validate_generated_body(body, kind="reply")
+    return body
 
 
 def generate_followup(listing, conversation, provider, runtime_context=None):
     """Generate a review-only follow-up draft; never sends it to Avito."""
     from humanizer_framework import CommunicationFramework
+    from .autonomous_sender import validate_generated_body
+    from .guards import OperationBlocked
 
     os.environ["HUMANIZER_MAX_HISTORY_MESSAGES"] = "50"
     os.environ["HUMANIZER_MAX_HISTORY_CHARS"] = "24000"
     request = build_followup_request(listing, conversation, runtime_context)
-    result = CommunicationFramework(
+    framework = CommunicationFramework(
         provider=provider, provider_attempts=1, retry_delay_seconds=0
-    ).generate(request)
+    )
+    result = framework.generate(request)
     if not result.valid or not str(result).strip():
         raise ValueError("Humanizer returned an invalid follow-up")
-    return str(result)
+    body = str(result).strip()
+    if listing.language != "sk":
+        return body
+    try:
+        validate_generated_body(body, kind="followup")
+    except OperationBlocked as exc:
+        if "Cyrillic text" not in str(exc):
+            raise
+        request.business_rules.append(
+            "Предыдущий вариант был отклонён: он содержал кириллицу. Перепиши ответ "
+            "исключительно на словацком языке латиницей. Не переводи клиентское сообщение "
+            "на русский, не цитируй его и не используй кириллицу."
+        )
+        result = framework.generate(request)
+        if not result.valid or not str(result).strip():
+            raise ValueError("Humanizer returned an invalid Slovak follow-up retry")
+        body = str(result).strip()
+        validate_generated_body(body, kind="followup")
+    return body
 
 
 def _load_synthetic_listing(raw_listing):
