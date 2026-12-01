@@ -392,6 +392,14 @@ def verify_configured_chrome_profile(
 
 
 def _chrome_executable() -> str:
+    configured = os.environ.get("AVITO_CHROME_EXECUTABLE", "").strip()
+    if configured:
+        candidate = Path(configured).expanduser()
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate.resolve())
+        raise HumanRequired(
+            "AVITO_CHROME_EXECUTABLE must point to an executable browser binary."
+        )
     for name in (
         "google-chrome",
         "google-chrome-stable",

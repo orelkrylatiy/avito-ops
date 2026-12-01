@@ -57,6 +57,8 @@ At minimum configure:
 - AVITO_CDP_URL: loopback endpoint, for example http://127.0.0.1:9222.
 - AVITO_CHROME_USER_DATA_DIR and AVITO_CHROME_PROFILE_DIRECTORY: the profile
   used by the running Chrome.
+- AVITO_CHROME_EXECUTABLE: optional absolute path to Chrome/Chromium when it is
+  not available on PATH (for example, a managed Playwright Chromium binary).
 - AVITO_EXPECTED_ACCOUNT_NAME: exact visible seller/profile name.
 - AVITO_LISTING_CONFIG_PATH: private listing-to-persona route manifest.
 - AVITO_PERSONA_DIR: private directory containing one JSON file per persona.
