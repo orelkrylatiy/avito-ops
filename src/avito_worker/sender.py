@@ -26,6 +26,8 @@ _SEND_UI_SNAPSHOT_JS = r"""(expectedAccountName) => {
     .find((el) => el.getAttribute('data-marker') === name && visible(el));
   const normalize = (value) => (value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
   const profile = marker('osp-sidebar/tools/profile/name');
+  const profileFallback = marker('profile-sidebar-head/avatar');
+  const profileName = profile?.innerText || profileFallback?.getAttribute('title') || '';
   const authPath = /^\/(profile\/login|registration)(\/|$)/.test(location.pathname);
   const captcha = [...document.querySelectorAll('[data-marker*="captcha" i], iframe[src*="captcha" i]')].some(visible);
   const loading = [...document.querySelectorAll('[role="progressbar"], [aria-busy="true"], [data-marker*="loading" i]')].some(visible);
@@ -69,8 +71,8 @@ _SEND_UI_SNAPSHOT_JS = r"""(expectedAccountName) => {
     login_required: authPath || !!marker('auth-popup'),
     captcha,
     loading,
-    account_verified: !!expectedAccountName && !!profile &&
-      normalize(profile.innerText) === normalize(expectedAccountName),
+    account_verified: !!expectedAccountName && !!profileName &&
+      normalize(profileName) === normalize(expectedAccountName),
     history_loaded: !!marker('messagesHistory/list'),
     composer_candidates: composerCandidates.slice(0, 10).map(inputMeta),
     input_candidates: inputs.slice(0, 10).map(inputMeta),
