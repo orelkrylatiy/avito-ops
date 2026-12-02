@@ -371,8 +371,8 @@ select a live model provider.
 
 For new-message Telegram alerts, set `AVITO_TELEGRAM_BOT_TOKEN` in the ignored
 `.env.local`. Each person subscribes by sending `/start` privately to the bot and
-opts out with `/stop`. Telegram commands are checked every five seconds while
-the inbox observer waits, without rescanning or opening Avito dialogs. The bot
+opts out with `/stop`. Telegram commands are checked every five seconds during
+browser reads, recovery and observer waits, without rescanning or opening Avito dialogs. The bot
 supports `/status` (worker uptime and latest browser pass), `/auth` (whether the
 latest pass confirmed the Avito profile), `/stats` (aggregate counters), and
 `/help`. A verified first-seen inbound creates a durable alert;

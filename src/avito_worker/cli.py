@@ -196,6 +196,7 @@ async def execute(args: argparse.Namespace) -> None:
             from .guards import HumanRequired, ReconRequired
             from .listing_config import load_listings
             from playwright.async_api import Error as PlaywrightError
+            from .notifications import send_pending_telegram_notifications
 
             cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
             if not cdp_url:
@@ -213,6 +214,27 @@ async def execute(args: argparse.Namespace) -> None:
                 listing.enabled and listing.language != "ru" for listing in listings.values()
             ):
                 raise ValueError("Every enabled autonomous route must use Russian (language=ru).")
+            bot_status: dict[str, object] = {
+                "browser_ok": False, "last_pass": None,
+                "started_monotonic": time.monotonic(),
+            }
+
+            async def with_telegram(awaitable):
+                task = asyncio.create_task(awaitable)
+                while not task.done():
+                    await asyncio.wait({task}, timeout=5)
+                    send_pending_telegram_notifications(store, status=bot_status)
+                return task.result()
+
+            async def telegram_aware_sleep(seconds: int) -> None:
+                deadline = asyncio.get_running_loop().time() + seconds
+                while True:
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        return
+                    await asyncio.sleep(min(5, remaining))
+                    send_pending_telegram_notifications(store, status=bot_status)
+
             async def recover_browser() -> None:
                 while True:
                     try:
@@ -232,7 +254,7 @@ async def execute(args: argparse.Namespace) -> None:
                         LOGGER.warning("browser_recovery_retry error_type=%s", type(exc).__name__)
                         await asyncio.sleep(args.interval)
 
-            await recover_browser()
+            await with_telegram(recover_browser())
 
             reader = CDPReader(
                 cdp_url,
@@ -245,12 +267,12 @@ async def execute(args: argparse.Namespace) -> None:
                 while True:
                     reader.scan_all_routes = True
                     try:
-                        baseline = await reader.read_chats()
+                        baseline = await with_telegram(reader.read_chats())
                         break
                     except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
                         LOGGER.warning("autonomous_bootstrap_retry error_type=%s", type(exc).__name__)
-                        await recover_browser()
-                        await asyncio.sleep(args.interval)
+                        await with_telegram(recover_browser())
+                        await telegram_aware_sleep(args.interval)
                     finally:
                         reader.scan_all_routes = False
                 imported = store.ingest(baseline, bootstrap=True)
@@ -260,10 +282,6 @@ async def execute(args: argparse.Namespace) -> None:
                 )
 
             provider = create_provider()
-            bot_status: dict[str, object] = {
-                "browser_ok": False, "last_pass": None,
-                "started_monotonic": time.monotonic(),
-            }
             while True:
                 handler, counts = make_chat_handler(
                     store=store,
@@ -281,16 +299,14 @@ async def execute(args: argparse.Namespace) -> None:
                 }
                 # Telegram commands and acknowledgements must keep working even
                 # when no Avito conversation currently matches an enabled route.
-                from .notifications import send_pending_telegram_notifications
-
                 try:
-                    await reader.read_chats()
+                    await with_telegram(reader.read_chats())
                 except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
                     bot_status["browser_ok"] = False
                     LOGGER.warning("autonomous_scan_retry error_type=%s", type(exc).__name__)
                     send_pending_telegram_notifications(store, status=bot_status)
-                    await recover_browser()
-                    await asyncio.sleep(args.interval)
+                    await with_telegram(recover_browser())
+                    await telegram_aware_sleep(args.interval)
                     continue
                 bot_status.update(browser_ok=True, last_pass=datetime.now(UTC).strftime("%H:%M UTC"))
                 send_pending_telegram_notifications(store, status=bot_status)
@@ -305,18 +321,14 @@ async def execute(args: argparse.Namespace) -> None:
                     reader.last_scan_stats.get("unchanged_rows_skipped", 0),
                 )
                 print(json.dumps(counts, ensure_ascii=False), flush=True)
-                observer_task = asyncio.create_task(reader.wait_for_inbox_change(args.interval))
                 try:
-                    while not observer_task.done():
-                        done, _ = await asyncio.wait({observer_task}, timeout=5)
-                        # Keep Telegram command acknowledgements and alerts independent
-                        # of the inbox observer's 60-second timeout fallback.
-                        send_pending_telegram_notifications(store, status=bot_status)
-                    wake_reason = observer_task.result()
+                    # Keep Telegram responsive during browser reads, recovery and
+                    # the observer wait without rescanning the inbox.
+                    wake_reason = await with_telegram(reader.wait_for_inbox_change(args.interval))
                 except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
                     bot_status["browser_ok"] = False
                     LOGGER.warning("inbox_observer_retry error_type=%s", type(exc).__name__)
-                    await asyncio.sleep(args.interval)
+                    await telegram_aware_sleep(args.interval)
                     continue
                 LOGGER.info(
                     "inbox_watch wake=%s top_rows=%d timeout_fallback_seconds=%d",
