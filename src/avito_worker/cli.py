@@ -280,11 +280,11 @@ async def execute(args: argparse.Namespace) -> None:
                 from .notifications import send_pending_telegram_notifications
 
                 try:
-                    await recover_browser()
                     await reader.read_chats()
                 except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
                     LOGGER.warning("autonomous_scan_retry error_type=%s", type(exc).__name__)
                     send_pending_telegram_notifications(store)
+                    await recover_browser()
                     await asyncio.sleep(args.interval)
                     continue
                 send_pending_telegram_notifications(store)
