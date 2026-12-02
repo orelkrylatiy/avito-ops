@@ -711,12 +711,22 @@ class SalesEngine:
     def _derive_state_from_history(
         cls, state: SalesRuntimeContext, conversation,
     ) -> SalesRuntimeContext:
-        """Recover only low-risk goal/contact signals from verified recent turns."""
+        """Recover trusted signals and conservatively detect a prior follow-up."""
         history = cls._validate_history(conversation)
         client_goal = state.client_goal
         price_question_answered = state.price_question_answered
         contact_requested = state.contact_requested
         contact_received = state.client_contact_received
+        last_inbound = max(
+            (index for index, (role, _) in enumerate(history) if role == "user"),
+            default=-1,
+        )
+        # A first seller message answers the latest customer turn. Any further
+        # seller message with no intervening customer reply may be a manual
+        # follow-up, so suppress automation rather than risk a duplicate.
+        followup_attempted = state.followup_attempted or sum(
+            role == "assistant" for role, _ in history[last_inbound + 1:]
+        ) > 1
         for role, text in history:
             if role == "assistant" and cls._TELEGRAM_MENTION.search(text):
                 # Avoid repeating an external-contact ask after any earlier
@@ -738,5 +748,6 @@ class SalesEngine:
             price_question_answered=price_question_answered,
             contact_requested=contact_requested,
             client_contact_received=contact_received,
+            followup_attempted=followup_attempted,
             stage=stage,
         )

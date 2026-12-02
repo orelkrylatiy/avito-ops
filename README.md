@@ -168,9 +168,12 @@ Sales policy lives in Avito Ops, not in Humanizer:
 
 The follow-up planner can schedule one follow-up for an unanswered seller
 message already present at bootstrap, using its verified timestamp, the private
-route delay and quiet hours. A later incoming message cancels the plan. The
-autonomous path has completed and verified live follow-up sends through the
-single-use outbox and visible stable outgoing IDs.
+route delay and quiet hours. A later incoming message cancels the plan. A
+conversation-level ledger records each attempted follow-up independently of its
+source message ID. Multiple seller messages after the latest client message are
+treated as evidence of a prior manual follow-up, so the worker skips that chat.
+Successful automated sends are recorded only after a stable outgoing message ID
+is visible.
 
 The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
 
