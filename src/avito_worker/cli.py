@@ -260,6 +260,10 @@ async def execute(args: argparse.Namespace) -> None:
                 )
 
             provider = create_provider()
+            bot_status: dict[str, object] = {
+                "browser_ok": False, "last_pass": None,
+                "started_monotonic": time.monotonic(),
+            }
             while True:
                 handler, counts = make_chat_handler(
                     store=store,
@@ -282,12 +286,14 @@ async def execute(args: argparse.Namespace) -> None:
                 try:
                     await reader.read_chats()
                 except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
+                    bot_status["browser_ok"] = False
                     LOGGER.warning("autonomous_scan_retry error_type=%s", type(exc).__name__)
-                    send_pending_telegram_notifications(store)
+                    send_pending_telegram_notifications(store, status=bot_status)
                     await recover_browser()
                     await asyncio.sleep(args.interval)
                     continue
-                send_pending_telegram_notifications(store)
+                bot_status.update(browser_ok=True, last_pass=datetime.now(UTC).strftime("%H:%M UTC"))
+                send_pending_telegram_notifications(store, status=bot_status)
                 LOGGER.info(
                     "autonomous_pass chats=%d replies=%d followups=%d manual_review=%d skipped=%d errors=%d dialogs_opened=%d unread_signals=%d changed_signals=%d unchanged_rows_skipped=%d",
                     counts["chats_seen"], counts["replies_sent"],
@@ -299,9 +305,16 @@ async def execute(args: argparse.Namespace) -> None:
                     reader.last_scan_stats.get("unchanged_rows_skipped", 0),
                 )
                 print(json.dumps(counts, ensure_ascii=False), flush=True)
+                observer_task = asyncio.create_task(reader.wait_for_inbox_change(args.interval))
                 try:
-                    wake_reason = await reader.wait_for_inbox_change(args.interval)
+                    while not observer_task.done():
+                        done, _ = await asyncio.wait({observer_task}, timeout=5)
+                        # Keep Telegram command acknowledgements and alerts independent
+                        # of the inbox observer's 60-second timeout fallback.
+                        send_pending_telegram_notifications(store, status=bot_status)
+                    wake_reason = observer_task.result()
                 except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
+                    bot_status["browser_ok"] = False
                     LOGGER.warning("inbox_observer_retry error_type=%s", type(exc).__name__)
                     await asyncio.sleep(args.interval)
                     continue

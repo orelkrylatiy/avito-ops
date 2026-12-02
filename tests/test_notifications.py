@@ -158,6 +158,23 @@ class TelegramNotificationTests(unittest.TestCase):
         self.assertIn("Спасибо за сообщение", sent[0]["text"])
         self.assertEqual(self.store.pending_telegram_acks(), [])
 
+    def test_status_command_reports_cached_browser_and_worker_health(self):
+        from avito_worker.notifications import poll_telegram_subscriptions
+
+        update = [{
+            "update_id": 31,
+            "message": {"text": "/status", "chat": {"id": 789, "type": "private"}},
+        }]
+        poll_telegram_subscriptions(
+            self.store, token="test-token",
+            opener=lambda *_a, **_k: Response({"ok": True, "result": update}),
+            status={"browser_ok": True, "last_pass": "12:34 UTC", "started_monotonic": 0},
+        )
+        ack = self.store.pending_telegram_acks()[0]["body"]
+        self.assertIn("Воркер работает", ack)
+        self.assertIn("Браузер: подключён", ack)
+        self.assertIn("12:34 UTC", ack)
+
     def test_humanizer_env_values_are_loaded_without_shell_interpretation(self):
         from avito_worker.autonomous import _load_humanizer_environment
 

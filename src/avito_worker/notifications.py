@@ -5,11 +5,42 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from collections.abc import Sequence
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 LOGGER = logging.getLogger("avito_worker.telegram")
+WORKER_STARTED_MONOTONIC = time.monotonic()
+
+
+def _command_reply(command: str, store, status: dict[str, object] | None) -> str:
+    status = status or {}
+    if command in {"/help", "/start"}:
+        return (
+            "Команды Avito Ops:\n/status — состояние воркера и браузера\n"
+            "/auth — результат последней проверки входа Avito\n"
+            "/stats — счётчики работы\n/stop — отключить уведомления"
+        )
+    if command == "/status":
+        started = status.get("started_monotonic")
+        uptime = int(time.monotonic() - started) if isinstance(started, (float, int)) else int(time.monotonic() - WORKER_STARTED_MONOTONIC)
+        last_pass = str(status.get("last_pass") or "пока не было")
+        browser = "подключён" if status.get("browser_ok") else "нет подтверждения"
+        return f"Воркер работает {uptime // 3600} ч {(uptime % 3600) // 60} мин. Браузер: {browser}. Последний проход: {last_pass}."
+    if command == "/auth":
+        if status.get("browser_ok"):
+            return f"Avito: авторизация и профиль подтверждены последним проходом ({status.get('last_pass', 'время неизвестно')})."
+        return "Пока нет успешной проверки авторизации. Воркер проверит Avito в ближайшем цикле; если нужна авторизация, откройте браузер на VPS."
+    if command == "/stats":
+        counts = store.db.execute(
+            "SELECT (SELECT COUNT(*) FROM messages), "
+            "(SELECT COUNT(*) FROM autonomous_outbox WHERE status='sent'), "
+            "(SELECT COUNT(*) FROM followup_outbox WHERE status='sent'), "
+            "(SELECT COUNT(*) FROM telegram_subscribers WHERE active=1)"
+        ).fetchone()
+        return f"Сохранено сообщений: {counts[0]}; ответов отправлено: {counts[1]}; follow-up: {counts[2]}; подписчиков Telegram: {counts[3]}."
+    return "Не понял команду. Отправьте /help для списка команд."
 
 
 def telegram_dry_run(tasks: Sequence[dict[str, object]]) -> dict[str, object]:
@@ -34,7 +65,8 @@ def _api_call(token: str, method: str, payload: dict[str, object] | None = None,
 
 
 def poll_telegram_subscriptions(store, *, token: str | None = None,
-                                opener=urlopen) -> dict[str, int]:
+                                opener=urlopen,
+                                status: dict[str, object] | None = None) -> dict[str, int]:
     """Subscribe private chats that explicitly send /start; /stop opts out."""
     token = token if token is not None else os.environ.get("AVITO_TELEGRAM_BOT_TOKEN", "")
     if not token:
@@ -62,11 +94,13 @@ def poll_telegram_subscriptions(store, *, token: str | None = None,
             command = text.split(maxsplit=1)[0].split("@", 1)[0] if isinstance(text, str) and text else ""
             if type(chat_id) in (str, int):
                 if command == "/start":
-                    ack = "Привет! Подписка на уведомления о новых сообщениях Avito включена. Отключить её можно командой /stop."
+                    ack = "Привет! Подписка на уведомления о новых сообщениях Avito включена. Команды: /status, /auth, /stats, /help. Отключить: /stop."
                 elif command == "/stop":
                     ack = "Хорошо, подписка отключена. Чтобы снова получать уведомления, отправьте /start."
+                elif not command:
+                    ack = "Спасибо за сообщение! Отправьте /start, чтобы получать уведомления о новых сообщениях Avito, или /help для команд."
                 else:
-                    ack = "Спасибо за сообщение! Отправьте /start, чтобы получать уведомления о новых сообщениях Avito, или /stop, чтобы отключить их."
+                    ack = _command_reply(command, store, status)
                 store.enqueue_telegram_ack(update["update_id"], str(chat_id), ack)
             if isinstance(chat, dict) and chat.get("type") == "private" and type(chat_id) in (str, int):
                 if command == "/start":
@@ -107,13 +141,14 @@ def send_pending_telegram_acknowledgements(store, *, token: str,
 
 
 def send_pending_telegram_notifications(store, *, token: str | None = None,
-                                        opener=urlopen) -> dict[str, int]:
+                                        opener=urlopen,
+                                        status: dict[str, object] | None = None) -> dict[str, int]:
     """Fan out generic alerts to /start subscribers, with one attempt per recipient."""
     token = token if token is not None else os.environ.get("AVITO_TELEGRAM_BOT_TOKEN", "")
     if not token:
         return {"pending": len(store.pending_telegram_notifications()), "sent": 0, "unknown": 0}
 
-    poll_telegram_subscriptions(store, token=token, opener=opener)
+    poll_telegram_subscriptions(store, token=token, opener=opener, status=status)
     send_pending_telegram_acknowledgements(store, token=token, opener=opener)
     sent = unknown = 0
     for item in store.pending_telegram_notifications():
