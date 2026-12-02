@@ -193,7 +193,9 @@ async def execute(args: argparse.Namespace) -> None:
     try:
         if args.action == "autonomous":
             from .autonomous import create_provider, make_chat_handler
+            from .guards import HumanRequired, ReconRequired
             from .listing_config import load_listings
+            from playwright.async_api import Error as PlaywrightError
 
             cdp_url = args.cdp or os.environ.get("AVITO_CDP_URL")
             if not cdp_url:
@@ -202,11 +204,6 @@ async def execute(args: argparse.Namespace) -> None:
                 raise ValueError("Set AVITO_EXPECTED_ACCOUNT_NAME before autonomous operation")
             if args.interval < 60:
                 raise ValueError("Autonomous interval must be >=60 seconds")
-            verify_configured_chrome_profile(
-                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
-                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
-                cdp_url,
-            )
             listings = load_listings(args.listing_config)
             enabled_listings = [
                 listing for listing in listings.values()
@@ -216,12 +213,26 @@ async def execute(args: argparse.Namespace) -> None:
                 listing.enabled and listing.language != "ru" for listing in listings.values()
             ):
                 raise ValueError("Every enabled autonomous route must use Russian (language=ru).")
-            await ensure_messenger_open(
-                cdp_url,
-                os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
-                os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
-                args.expected_account_name,
-            )
+            async def recover_browser() -> None:
+                while True:
+                    try:
+                        verify_configured_chrome_profile(
+                            os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                            os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                            cdp_url,
+                        )
+                        await ensure_messenger_open(
+                            cdp_url,
+                            os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
+                            os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
+                            args.expected_account_name,
+                        )
+                        return
+                    except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
+                        LOGGER.warning("browser_recovery_retry error_type=%s", type(exc).__name__)
+                        await asyncio.sleep(args.interval)
+
+            await recover_browser()
 
             reader = CDPReader(
                 cdp_url,
@@ -231,9 +242,17 @@ async def execute(args: argparse.Namespace) -> None:
             )
 
             if not store.bootstrapped:
-                reader.scan_all_routes = True
-                baseline = await reader.read_chats()
-                reader.scan_all_routes = False
+                while True:
+                    reader.scan_all_routes = True
+                    try:
+                        baseline = await reader.read_chats()
+                        break
+                    except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
+                        LOGGER.warning("autonomous_bootstrap_retry error_type=%s", type(exc).__name__)
+                        await recover_browser()
+                        await asyncio.sleep(args.interval)
+                    finally:
+                        reader.scan_all_routes = False
                 imported = store.ingest(baseline, bootstrap=True)
                 LOGGER.info(
                     "autonomous_bootstrap chats=%d messages=%d tasks=%d",
@@ -256,11 +275,18 @@ async def execute(args: argparse.Namespace) -> None:
                         now=datetime.now(UTC), listings=listings
                     )
                 }
-                await reader.read_chats()
                 # Telegram commands and acknowledgements must keep working even
                 # when no Avito conversation currently matches an enabled route.
                 from .notifications import send_pending_telegram_notifications
 
+                try:
+                    await recover_browser()
+                    await reader.read_chats()
+                except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
+                    LOGGER.warning("autonomous_scan_retry error_type=%s", type(exc).__name__)
+                    send_pending_telegram_notifications(store)
+                    await asyncio.sleep(args.interval)
+                    continue
                 send_pending_telegram_notifications(store)
                 LOGGER.info(
                     "autonomous_pass chats=%d replies=%d followups=%d manual_review=%d skipped=%d errors=%d dialogs_opened=%d unread_signals=%d changed_signals=%d unchanged_rows_skipped=%d",
@@ -273,7 +299,12 @@ async def execute(args: argparse.Namespace) -> None:
                     reader.last_scan_stats.get("unchanged_rows_skipped", 0),
                 )
                 print(json.dumps(counts, ensure_ascii=False), flush=True)
-                wake_reason = await reader.wait_for_inbox_change(args.interval)
+                try:
+                    wake_reason = await reader.wait_for_inbox_change(args.interval)
+                except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
+                    LOGGER.warning("inbox_observer_retry error_type=%s", type(exc).__name__)
+                    await asyncio.sleep(args.interval)
+                    continue
                 LOGGER.info(
                     "inbox_watch wake=%s top_rows=%d timeout_fallback_seconds=%d",
                     wake_reason, reader.watch_top_rows, args.interval,
