@@ -41,9 +41,12 @@ class Chat:
     title: str
     messages: tuple[Message, ...]
     listing_id: str = ""
+    peer_name: str = ""
 
     def __post_init__(self) -> None:
         if not self.chat_id:
             raise ValueError("Stable chat_id required")
+        if not isinstance(self.peer_name, str) or len(self.peer_name) > 160:
+            raise ValueError("Peer name metadata is malformed")
         if len({m.message_id for m in self.messages}) != len(self.messages):
             raise ValueError("Duplicate message IDs in chat snapshot")

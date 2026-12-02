@@ -376,11 +376,16 @@ browser reads, recovery and observer waits, without rescanning or opening Avito 
 supports `/status` (worker uptime and latest browser pass), `/auth` (whether the
 latest pass confirmed the Avito profile), `/stats` (aggregate counters), and
 `/help`. A verified first-seen inbound creates a durable alert;
-bootstrap history does not. The bot also sends a one-time friendly acknowledgement
-to each incoming Telegram message; incoming text is not stored. Alerts contain a
-generic notice and direct Avito chat link, never buyer text or name. Delivery gets
-one attempt per subscriber; ambiguous outcomes are recorded as unknown and are
-not retried.
+bootstrap history does not. Alerts include the verified dialog name when available,
+the matched listing title, and the notification number for that dialog so repeat
+messages are clearly marked. Buyer message text is not included. Recognized
+Telegram usernames and phone numbers from new inbound messages are forwarded to
+active Telegram subscribers as separate durable contact alerts. After a successful,
+visibly confirmed Avito send, the bot forwards the exact sent text to active
+Telegram subscribers in a separate durable message. The bot also sends a one-time
+friendly acknowledgement to each incoming Telegram message; incoming Telegram
+text is not stored. Each delivery gets one attempt per subscriber; ambiguous
+outcomes are recorded as unknown and are not retried.
 `avito-worker telegram-dry-run` remains a metadata-only preview.
 
 For the authorized Work Chrome, load the ignored local configuration with

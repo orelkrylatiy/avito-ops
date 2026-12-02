@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .contacts import extract_contacts
 from .models import Chat
 
 LOGGER = logging.getLogger("avito_worker.store")
@@ -27,7 +28,8 @@ CREATE TABLE IF NOT EXISTS chats (
     chat_id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     listing_id TEXT NOT NULL,
-    observed_at TEXT NOT NULL
+    observed_at TEXT NOT NULL,
+    peer_name TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS conversation_sales_state (
     chat_id TEXT PRIMARY KEY REFERENCES chats(chat_id),
@@ -182,6 +184,46 @@ CREATE TABLE IF NOT EXISTS telegram_notification_deliveries (
     sent_at_utc TEXT,
     PRIMARY KEY(notification_id, telegram_chat_id)
 );
+CREATE TABLE IF NOT EXISTS telegram_reply_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('reply','followup')),
+    body TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','done')),
+    created_at_utc TEXT NOT NULL,
+    UNIQUE(chat_id,source_message_id,kind),
+    FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_reply_deliveries (
+    reply_id INTEGER NOT NULL REFERENCES telegram_reply_outbox(id),
+    telegram_chat_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','unknown')),
+    created_at_utc TEXT NOT NULL,
+    attempted_at_utc TEXT,
+    sent_at_utc TEXT,
+    PRIMARY KEY(reply_id,telegram_chat_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_contact_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    contact_type TEXT NOT NULL CHECK(contact_type IN ('username','phone')),
+    contact_value TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','done')),
+    created_at_utc TEXT NOT NULL,
+    UNIQUE(chat_id,source_message_id,contact_type,contact_value),
+    FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_contact_deliveries (
+    contact_id INTEGER NOT NULL REFERENCES telegram_contact_outbox(id),
+    telegram_chat_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','unknown')),
+    created_at_utc TEXT NOT NULL,
+    attempted_at_utc TEXT,
+    sent_at_utc TEXT,
+    PRIMARY KEY(contact_id,telegram_chat_id)
+);
 CREATE TRIGGER IF NOT EXISTS autonomous_outbox_immutable_body
 BEFORE UPDATE OF body, body_sha256, source_sha256 ON autonomous_outbox
 BEGIN SELECT RAISE(ABORT, 'autonomous outbox body is immutable'); END;
@@ -255,6 +297,8 @@ class Store:
             chat_columns = {row[1] for row in self.db.execute("PRAGMA table_info(chats)")}
             if "last_observed_message_id" not in chat_columns:
                 self.db.execute("ALTER TABLE chats ADD COLUMN last_observed_message_id TEXT")
+            if "peer_name" not in chat_columns:
+                self.db.execute("ALTER TABLE chats ADD COLUMN peer_name TEXT NOT NULL DEFAULT ''")
             channel_columns = {
                 row[1] for row in self.db.execute("PRAGMA table_info(observed_channels)")
             }
@@ -687,6 +731,32 @@ class Store:
         keys = ("id", "chat_id", "source_message_id", "kind", "body", "body_sha256", "status")
         return dict(zip(keys, row))
 
+    def _enqueue_telegram_reply(self, chat_id: str, source_message_id: str,
+                                kind: str, body: str, now: str) -> None:
+        subscribers = self.db.execute(
+            "SELECT telegram_chat_id FROM telegram_subscribers WHERE active=1"
+        ).fetchall()
+        if not subscribers:
+            return
+        self.db.execute(
+            "INSERT OR IGNORE INTO telegram_reply_outbox"
+            "(chat_id,source_message_id,kind,body,status,created_at_utc) "
+            "VALUES (?,?,?,?, 'pending',?)",
+            (chat_id, source_message_id, kind, body, now),
+        )
+        row = self.db.execute(
+            "SELECT id FROM telegram_reply_outbox "
+            "WHERE chat_id=? AND source_message_id=? AND kind=?",
+            (chat_id, source_message_id, kind),
+        ).fetchone()
+        for (recipient,) in subscribers:
+            self.db.execute(
+                "INSERT OR IGNORE INTO telegram_reply_deliveries"
+                "(reply_id,telegram_chat_id,status,created_at_utc) "
+                "VALUES (?,?,'pending',?)",
+                (row[0], recipient, now),
+            )
+
     def finish_autonomous_send(
         self, item_id: int, *, confirmed: bool, sent_message_id: str | None = None
     ) -> bool:
@@ -700,6 +770,12 @@ class Store:
                 "WHERE id=? AND status='sending'",
                 (status, now if confirmed else None, sent_message_id if confirmed else None, item_id),
             )
+            if confirmed and cursor.rowcount == 1:
+                row = self.db.execute(
+                    "SELECT chat_id,source_message_id,kind,body "
+                    "FROM autonomous_outbox WHERE id=?", (item_id,)
+                ).fetchone()
+                self._enqueue_telegram_reply(*row, now)
         return cursor.rowcount == 1
 
     def reconcile_unknown_autonomous_send(
@@ -708,12 +784,19 @@ class Store:
         """Record fresh visible evidence for a previously unknown one-click send."""
         if not isinstance(sent_message_id, str) or not sent_message_id.strip():
             raise ValueError("a reconciled send requires a visible stable message ID")
+        now = utc_now()
         with self.db:
             cursor = self.db.execute(
                 "UPDATE autonomous_outbox SET status='sent',confirmed_at_utc=?,sent_message_id=? "
                 "WHERE id=? AND status='unknown' AND sent_message_id IS NULL",
-                (utc_now(), sent_message_id, item_id),
+                (now, sent_message_id, item_id),
             )
+            if cursor.rowcount == 1:
+                row = self.db.execute(
+                    "SELECT chat_id,source_message_id,kind,body "
+                    "FROM autonomous_outbox WHERE id=?", (item_id,)
+                ).fetchone()
+                self._enqueue_telegram_reply(*row, now)
         return cursor.rowcount == 1
 
     def close(self) -> None:
@@ -755,9 +838,9 @@ class Store:
                         "DELETE FROM conversation_sales_state WHERE chat_id=?", (chat.chat_id,)
                     )
                 self.db.execute(
-                    "INSERT INTO chats(chat_id,title,listing_id,observed_at) VALUES (?,?,?,?) "
-                    "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, listing_id=excluded.listing_id, observed_at=excluded.observed_at",
-                    (chat.chat_id, chat.title, chat.listing_id, now),
+                    "INSERT INTO chats(chat_id,title,listing_id,observed_at,peer_name) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, listing_id=excluded.listing_id, observed_at=excluded.observed_at, peer_name=excluded.peer_name",
+                    (chat.chat_id, chat.title, chat.listing_id, now, chat.peer_name),
                 )
                 self.db.execute(
                     "UPDATE chats SET last_observed_message_id=? WHERE chat_id=?",
@@ -799,6 +882,13 @@ class Store:
                                 "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
                                 (chat.chat_id,),
                             )
+                            for contact_type, contact_value in extract_contacts(msg.text):
+                                self.db.execute(
+                                    "INSERT OR IGNORE INTO telegram_contact_outbox"
+                                    "(chat_id,source_message_id,contact_type,contact_value,status,created_at_utc) "
+                                    "VALUES (?,?,?,?, 'pending',?)",
+                                    (chat.chat_id, msg.message_id, contact_type, contact_value, now),
+                                )
                     else:
                         previous_message = self.db.execute(
                             "SELECT text,sent_at FROM messages WHERE chat_id=? AND message_id=?",
@@ -853,12 +943,17 @@ class Store:
     def pending_telegram_notifications(self, limit: int = 20) -> list[dict[str, object]]:
         rows = self.db.execute(
             "SELECT n.id,n.chat_id,n.source_message_id,n.idempotency_key,"
-            "r.reason AS manual_review_reason "
-            "FROM telegram_notification_outbox n LEFT JOIN telegram_manual_reviews r "
+            "r.reason AS manual_review_reason,c.peer_name,c.title AS listing_title,"
+            "(SELECT COUNT(*) FROM telegram_notification_outbox n2 "
+            " WHERE n2.chat_id=n.chat_id AND n2.id<=n.id) AS notification_number "
+            "FROM telegram_notification_outbox n JOIN chats c ON c.chat_id=n.chat_id "
+            "LEFT JOIN telegram_manual_reviews r "
             "ON r.chat_id=n.chat_id AND r.source_message_id=n.source_message_id "
             "WHERE n.status='pending' ORDER BY n.id LIMIT ?", (limit,)
         ).fetchall()
-        keys = ("id", "chat_id", "source_message_id", "idempotency_key", "manual_review_reason")
+        keys = ("id", "chat_id", "source_message_id", "idempotency_key",
+                "manual_review_reason", "peer_name", "listing_title",
+                "notification_number")
         return [dict(zip(keys, row)) for row in rows]
 
     def mark_telegram_manual_review(self, *, chat_id: str, source_message_id: str,
@@ -984,6 +1079,113 @@ class Store:
                 "AND NOT EXISTS (SELECT 1 FROM telegram_notification_deliveries "
                 "WHERE notification_id=? AND status<>'sent')",
                 (now, notification_id, notification_id),
+            )
+        return cur.rowcount == 1
+
+    def pending_telegram_reply_notifications(self, limit: int = 20) -> list[dict[str, object]]:
+        rows = self.db.execute(
+            "SELECT r.id,r.chat_id,r.source_message_id,r.kind,r.body,c.peer_name,"
+            "c.title AS listing_title FROM telegram_reply_outbox r "
+            "JOIN chats c ON c.chat_id=r.chat_id WHERE r.status='pending' "
+            "ORDER BY r.id LIMIT ?", (limit,)
+        ).fetchall()
+        keys = ("id", "chat_id", "source_message_id", "kind", "body",
+                "peer_name", "listing_title")
+        return [dict(zip(keys, row)) for row in rows]
+
+    def pending_telegram_reply_deliveries(self, reply_id: int) -> list[str]:
+        rows = self.db.execute(
+            "SELECT telegram_chat_id FROM telegram_reply_deliveries "
+            "WHERE reply_id=? AND status='pending' ORDER BY telegram_chat_id",
+            (reply_id,),
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def begin_telegram_reply_delivery(self, reply_id: int, recipient: str) -> bool:
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_reply_deliveries SET status='sending',attempted_at_utc=? "
+                "WHERE reply_id=? AND telegram_chat_id=? AND status='pending'",
+                (utc_now(), reply_id, recipient),
+            )
+        return cur.rowcount == 1
+
+    def finish_telegram_reply_delivery(
+        self, reply_id: int, recipient: str, *, sent: bool
+    ) -> bool:
+        now = utc_now()
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_reply_deliveries SET status=?,sent_at_utc=? "
+                "WHERE reply_id=? AND telegram_chat_id=? AND status='sending'",
+                ("sent" if sent else "unknown", now if sent else None, reply_id, recipient),
+            )
+            self.db.execute(
+                "UPDATE telegram_reply_outbox SET status='done' WHERE id=? "
+                "AND NOT EXISTS (SELECT 1 FROM telegram_reply_deliveries "
+                "WHERE reply_id=? AND status IN ('pending','sending'))",
+                (reply_id, reply_id),
+            )
+        return cur.rowcount == 1
+
+    def pending_telegram_contact_notifications(
+        self, limit: int = 20
+    ) -> list[dict[str, object]]:
+        rows = self.db.execute(
+            "SELECT x.id,x.chat_id,x.source_message_id,x.contact_type,x.contact_value,"
+            "c.peer_name,c.title AS listing_title,"
+            "(SELECT COUNT(*) FROM telegram_notification_outbox n2 "
+            " WHERE n2.chat_id=x.chat_id AND n2.id<=(SELECT n.id "
+            " FROM telegram_notification_outbox n WHERE n.chat_id=x.chat_id "
+            " AND n.source_message_id=x.source_message_id)) AS notification_number "
+            "FROM telegram_contact_outbox x JOIN chats c ON c.chat_id=x.chat_id "
+            "WHERE x.status='pending' ORDER BY x.id LIMIT ?", (limit,)
+        ).fetchall()
+        keys = ("id", "chat_id", "source_message_id", "contact_type",
+                "contact_value", "peer_name", "listing_title",
+                "notification_number")
+        return [dict(zip(keys, row)) for row in rows]
+
+    def pending_telegram_contact_deliveries(self, contact_id: int) -> list[str]:
+        now = utc_now()
+        with self.db:
+            for recipient in self.active_telegram_subscribers():
+                self.db.execute(
+                    "INSERT OR IGNORE INTO telegram_contact_deliveries"
+                    "(contact_id,telegram_chat_id,status,created_at_utc) "
+                    "VALUES (?,?,'pending',?)", (contact_id, recipient, now),
+                )
+        rows = self.db.execute(
+            "SELECT telegram_chat_id FROM telegram_contact_deliveries "
+            "WHERE contact_id=? AND status='pending' ORDER BY telegram_chat_id",
+            (contact_id,),
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def begin_telegram_contact_delivery(self, contact_id: int, recipient: str) -> bool:
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_contact_deliveries SET status='sending',attempted_at_utc=? "
+                "WHERE contact_id=? AND telegram_chat_id=? AND status='pending'",
+                (utc_now(), contact_id, recipient),
+            )
+        return cur.rowcount == 1
+
+    def finish_telegram_contact_delivery(
+        self, contact_id: int, recipient: str, *, sent: bool
+    ) -> bool:
+        now = utc_now()
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE telegram_contact_deliveries SET status=?,sent_at_utc=? "
+                "WHERE contact_id=? AND telegram_chat_id=? AND status='sending'",
+                ("sent" if sent else "unknown", now if sent else None, contact_id, recipient),
+            )
+            self.db.execute(
+                "UPDATE telegram_contact_outbox SET status='done' WHERE id=? "
+                "AND NOT EXISTS (SELECT 1 FROM telegram_contact_deliveries "
+                "WHERE contact_id=? AND status IN ('pending','sending'))",
+                (contact_id, contact_id),
             )
         return cur.rowcount == 1
 

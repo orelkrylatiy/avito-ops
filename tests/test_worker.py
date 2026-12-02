@@ -421,7 +421,7 @@ class WorkerTest(unittest.TestCase):
             "loading": False, "history_loaded": True,
             "bounded_window_verified": True,
             "chat_id": "c-1", "listing_title": "Slovak", "listing_id": "slovak-1",
-            "root_count": 4,
+            "peer_name": "Synthetic buyer", "root_count": 4,
             "messages": [
                 {"kind": "platform_system", "source_marker": "platformMessage/text"},
                 {"kind": "conversation", "source_marker": "", "message_id": "m-1",
@@ -435,6 +435,7 @@ class WorkerTest(unittest.TestCase):
             ],
         }
         chat = normalize_live_thread(thread)
+        self.assertEqual(chat.peer_name, "Synthetic buyer")
         self.assertEqual([message.message_id for message in chat.messages], ["m-1"])
         thread["messages"][2]["direction"] = ""
         with self.assertRaisesRegex(ReconRequired, "deleted event"):

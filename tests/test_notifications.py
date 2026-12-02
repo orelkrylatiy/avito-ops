@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,7 +29,10 @@ class TelegramNotificationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / "state.sqlite3")
         self.old = Message("old", "out", "synthetic reply", "2026-12-01T10:00:00+00:00")
-        self.chat = Chat("stable-channel", "synthetic buyer", (self.old,), "route")
+        self.chat = Chat(
+            "stable-channel", "synthetic listing", (self.old,), "route",
+            peer_name="Synthetic buyer",
+        )
 
     def tearDown(self):
         self.store.close()
@@ -38,7 +42,10 @@ class TelegramNotificationTests(unittest.TestCase):
         self.store.ingest([self.chat], bootstrap=True)
         self.assertEqual(self.store.pending_telegram_notifications(), [])
         inbound = Message("inbound-1", "in", "PRIVATE BUYER TEXT", "2026-12-01T10:01:00+00:00")
-        updated = Chat("stable-channel", "synthetic buyer", (self.old, inbound), "route")
+        updated = Chat(
+            "stable-channel", "synthetic listing", (self.old, inbound), "route",
+            peer_name="Synthetic buyer",
+        )
         self.store.ingest([updated])
         captured = []
 
@@ -60,13 +67,140 @@ class TelegramNotificationTests(unittest.TestCase):
         self.assertIn("подписка", ack["text"].lower())
         sent = json.loads(captured[2][0].data)
         self.assertNotIn("PRIVATE BUYER TEXT", sent["text"])
-        self.assertNotIn("synthetic buyer", sent["text"])
+        self.assertIn("Synthetic buyer", sent["text"])
+        self.assertIn("synthetic listing", sent["text"])
+        self.assertIn("Первое входящее сообщение", sent["text"])
         self.assertIn("/channel/stable-channel", sent["text"])
         second = send_pending_telegram_notifications(
             self.store, token="test-token", opener=opener
         )
         self.assertEqual(second["sent"], 0)
         self.assertEqual(len(captured), 4)  # only another getUpdates; no duplicate send
+
+    def test_username_and_phone_are_forwarded_as_separate_contact_alerts(self):
+        self.store.ingest([self.chat], bootstrap=True)
+        self.store.set_telegram_subscriber("123", active=True)
+        inbound = Message(
+            "contact-inbound", "in",
+            "Мой Telegram @maria_smith, номер +7 (999) 123-45-67",
+            "2026-12-01T10:01:00+00:00",
+        )
+        self.store.ingest([Chat(
+            "stable-channel", "synthetic listing", (self.old, inbound), "route",
+            peer_name="Synthetic buyer",
+        )])
+        sent = []
+
+        def opener(request, timeout):
+            if request.full_url.endswith("/getUpdates"):
+                return Response({"ok": True, "result": []})
+            sent.append(json.loads(request.data)["text"])
+            return Response({"ok": True, "result": {"message_id": len(sent)}})
+
+        result = send_pending_telegram_notifications(
+            self.store, token="test-token", opener=opener
+        )
+        self.assertEqual(result["sent"], 3)
+        self.assertEqual(len(sent), 3)
+        self.assertIn("Новое сообщение на Avito", sent[0])
+        username_alert = next(message for message in sent if "@maria_smith" in message)
+        phone_alert = next(message for message in sent if "+7 (999) 123-45-67" in message)
+        self.assertIn("отдельно прислали контакт", username_alert.lower())
+        self.assertIn("Telegram username", username_alert)
+        self.assertIn("Номер телефона", phone_alert)
+        self.assertIn("Synthetic buyer", phone_alert)
+        again = send_pending_telegram_notifications(
+            self.store, token="test-token", opener=opener
+        )
+        self.assertEqual(again["sent"], 0)
+        self.assertEqual(len(sent), 3)
+
+    def test_existing_database_migrates_peer_name_column(self):
+        path = Path(self.tmp.name) / "legacy.sqlite3"
+        db = sqlite3.connect(path)
+        db.execute(
+            "CREATE TABLE chats (chat_id TEXT PRIMARY KEY,title TEXT NOT NULL,"
+            "listing_id TEXT NOT NULL,observed_at TEXT NOT NULL)"
+        )
+        db.commit()
+        db.close()
+        path.chmod(0o600)
+        migrated = Store(path)
+        try:
+            columns = {row[1] for row in migrated.db.execute("PRAGMA table_info(chats)")}
+            self.assertIn("peer_name", columns)
+            self.assertEqual(
+                migrated.db.execute("SELECT peer_name FROM chats").fetchall(), []
+            )
+        finally:
+            migrated.close()
+
+    def test_second_notification_marks_same_dialog_as_repeat(self):
+        self.store.ingest([self.chat], bootstrap=True)
+        sent = []
+
+        def opener(request, timeout):
+            if request.full_url.endswith("/getUpdates"):
+                return Response({"ok": True, "result": []})
+            sent.append(json.loads(request.data)["text"])
+            return Response({"ok": True, "result": {"message_id": len(sent)}})
+
+        self.store.set_telegram_subscriber("123", active=True)
+        first = Message("inbound-1", "in", "first synthetic message", "2026-12-01T10:01:00+00:00")
+        self.store.ingest([Chat(
+            "stable-channel", "synthetic listing", (self.old, first), "route",
+            peer_name="Synthetic buyer",
+        )])
+        send_pending_telegram_notifications(self.store, token="test-token", opener=opener)
+
+        second = Message("inbound-2", "in", "second synthetic message", "2026-12-01T10:02:00+00:00")
+        self.store.ingest([Chat(
+            "stable-channel", "synthetic listing", (self.old, first, second), "route",
+            peer_name="Synthetic buyer",
+        )])
+        send_pending_telegram_notifications(self.store, token="test-token", opener=opener)
+        self.assertEqual(len(sent), 2)
+        self.assertIn("Повторное входящее сообщение в этом диалоге (уведомление №2)", sent[1])
+
+    def test_confirmed_avito_reply_is_forwarded_to_telegram_once(self):
+        self.store.ingest([self.chat], bootstrap=True)
+        inbound = Message("inbound-reply", "in", "synthetic question", "2026-12-01T10:01:00+00:00")
+        updated = Chat(
+            "stable-channel", "synthetic listing", (self.old, inbound), "route",
+            peer_name="Synthetic buyer",
+        )
+        self.store.ingest([updated])
+        self.store.set_telegram_subscriber("123", active=True)
+        item = self.store.reserve_autonomous_send(
+            chat_id="stable-channel", source_message_id="inbound-reply",
+            kind="reply", body="Синтетический ответ от первого лица.",
+        )
+        self.assertTrue(self.store.begin_autonomous_send(int(item["id"])))
+        self.assertTrue(self.store.finish_autonomous_send(
+            int(item["id"]), confirmed=True, sent_message_id="sent-message",
+        ))
+        sent = []
+
+        def opener(request, timeout):
+            if request.full_url.endswith("/getUpdates"):
+                return Response({"ok": True, "result": []})
+            sent.append(json.loads(request.data)["text"])
+            return Response({"ok": True, "result": {"message_id": len(sent)}})
+
+        result = send_pending_telegram_notifications(
+            self.store, token="test-token", opener=opener
+        )
+        self.assertEqual(result["sent"], 2)
+        self.assertEqual(len(sent), 2)
+        self.assertIn("В Avito отправлен автоответ (Ответ)", sent[1])
+        self.assertIn("Текст отправленного сообщения:\nСинтетический ответ от первого лица.", sent[1])
+        self.assertIn("Synthetic buyer", sent[1])
+        self.assertIn("synthetic listing", sent[1])
+        again = send_pending_telegram_notifications(
+            self.store, token="test-token", opener=opener
+        )
+        self.assertEqual(again["sent"], 0)
+        self.assertEqual(len(sent), 2)
 
     def test_ambiguous_attempt_is_not_retried(self):
         self.store.ingest([self.chat], bootstrap=True)
@@ -94,7 +228,10 @@ class TelegramNotificationTests(unittest.TestCase):
     def test_manual_review_notification_says_no_auto_reply_was_sent(self):
         self.store.ingest([self.chat], bootstrap=True)
         inbound = Message("identity-inbound", "in", "Вы ИИ?", "2026-12-01T10:03:00+00:00")
-        updated = Chat("stable-channel", "synthetic buyer", (self.old, inbound), "route")
+        updated = Chat(
+            "stable-channel", "synthetic listing", (self.old, inbound), "route",
+            peer_name="Synthetic buyer",
+        )
         self.store.ingest([updated])
         self.store.mark_telegram_manual_review(
             chat_id="stable-channel", source_message_id="identity-inbound",

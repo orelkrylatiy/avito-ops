@@ -292,6 +292,11 @@ def normalize_live_thread(snapshot: dict[str, Any]) -> Chat:
     chat_id = snapshot.get("chat_id")
     title = snapshot.get("listing_title")
     listing_id = snapshot.get("listing_id")
+    peer_name = snapshot.get("peer_name", "")
+    if not isinstance(peer_name, str) or len(peer_name) > 160:
+        peer_name = ""
+    else:
+        peer_name = peer_name.strip()
     messages = snapshot.get("messages")
     root_count = snapshot.get("root_count")
     if (
@@ -379,7 +384,7 @@ def normalize_live_thread(snapshot: dict[str, Any]) -> Chat:
         raise ReconRequired("The selected conversation has no supported text messages.")
     try:
         return Chat(
-            chat_id=chat_id, title=title, listing_id=listing_id,
+            chat_id=chat_id, title=title, listing_id=listing_id, peer_name=peer_name,
             messages=tuple(converted),
         )
     except ValueError as exc:
@@ -429,6 +434,9 @@ _LIVE_THREAD_JS = r"""(arg) => {
   const users = channel && Array.isArray(channel.users) ? channel.users : [];
   const owners = users.filter(user => norm(user && user.name) === norm(arg.expectedAccountName));
   const ownerId = owners.length === 1 ? String(owners[0].id) : '';
+  const peers = users.filter(user => String(user && user.id) !== ownerId);
+  const peerName = peers.length === 1 && typeof peers[0].name === 'string'
+    ? peers[0].name.trim() : '';
   let canLoadMore;
   if (roots.length) {
     const key = Object.keys(roots[0]).find(k => k.startsWith('__reactFiber'));
@@ -533,6 +541,7 @@ _LIVE_THREAD_JS = r"""(arg) => {
     loading: [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"],[data-marker*="loading" i]')].some(visible),
     history_loaded: !!history,
     listing_title: listingTitle,
+    peer_name: peerName,
     listing_id: arg.listingId,
     root_count: windowRoots.length,
     can_load_more: canLoadMore,

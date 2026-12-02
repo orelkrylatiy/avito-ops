@@ -140,6 +140,29 @@ def send_pending_telegram_acknowledgements(store, *, token: str,
     return {"sent": sent, "unknown": unknown}
 
 
+def _display_line(value: object, *, limit: int = 180) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _dialog_context(item: dict[str, object], chat_url: str) -> list[str]:
+    peer_name = _display_line(item.get("peer_name"))
+    listing_title = _display_line(item.get("listing_title"))
+    lines = []
+    if peer_name:
+        lines.append(f"Диалог: {peer_name}")
+    else:
+        lines.append(f"Диалог ID: {item['chat_id']}")
+    if listing_title:
+        lines.append(f"Объявление: {listing_title}")
+    number = item.get("notification_number")
+    if isinstance(number, int) and number > 1:
+        lines.append(f"Повторное входящее сообщение в этом диалоге (уведомление №{number}).")
+    elif isinstance(number, int):
+        lines.append("Первое входящее сообщение в этом диалоге.")
+    lines.append("Открыть чат: " + chat_url)
+    return lines
+
+
 def send_pending_telegram_notifications(store, *, token: str | None = None,
                                         opener=urlopen,
                                         status: dict[str, object] | None = None) -> dict[str, int]:
@@ -161,13 +184,12 @@ def send_pending_telegram_notifications(store, *, token: str | None = None,
                 continue
             try:
                 review_reason = item.get("manual_review_reason")
-                if review_reason:
-                    message = (
-                        "Нужна ручная проверка: вопрос касается личности собеседника. "
-                        "Автоматический ответ не отправлялся.\nОткрыть чат: " + chat_url
-                    )
-                else:
-                    message = f"Новое сообщение на Avito.\nОткрыть чат: {chat_url}"
+                heading = (
+                    "Нужна ручная проверка: вопрос касается личности собеседника. "
+                    "Автоматический ответ не отправлялся."
+                    if review_reason else "Новое сообщение на Avito."
+                )
+                message = "\n".join([heading, *_dialog_context(item, chat_url)])
                 _api_call(token, "sendMessage", {
                     "chat_id": recipient,
                     "text": message,
@@ -179,6 +201,65 @@ def send_pending_telegram_notifications(store, *, token: str | None = None,
                 LOGGER.warning("telegram_notification_unknown error_type=%s", type(exc).__name__)
                 continue
             store.finish_telegram_delivery(item_id, recipient, sent=True)
+            sent += 1
+    for item in store.pending_telegram_reply_notifications():
+        reply_id = int(item["id"])
+        chat_url = "https://www.avito.ru/profile/messenger/channel/" + quote(
+            str(item["chat_id"]), safe="~._-"
+        )
+        for recipient in store.pending_telegram_reply_deliveries(reply_id):
+            if not store.begin_telegram_reply_delivery(reply_id, recipient):
+                continue
+            try:
+                kind_label = "Ответ" if item["kind"] == "reply" else "Follow-up"
+                context = [
+                    f"В Avito отправлен автоответ ({kind_label}).",
+                    *_dialog_context(item, chat_url)[:-1],
+                    "Текст отправленного сообщения:",
+                    str(item["body"]),
+                    "Открыть чат: " + chat_url,
+                ]
+                _api_call(token, "sendMessage", {
+                    "chat_id": recipient,
+                    "text": "\n".join(context),
+                    "disable_web_page_preview": True,
+                }, opener=opener)
+            except Exception as exc:
+                store.finish_telegram_reply_delivery(reply_id, recipient, sent=False)
+                unknown += 1
+                LOGGER.warning("telegram_reply_unknown error_type=%s", type(exc).__name__)
+                continue
+            store.finish_telegram_reply_delivery(reply_id, recipient, sent=True)
+            sent += 1
+    for item in store.pending_telegram_contact_notifications():
+        contact_id = int(item["id"])
+        chat_url = "https://www.avito.ru/profile/messenger/channel/" + quote(
+            str(item["chat_id"]), safe="~._-"
+        )
+        for recipient in store.pending_telegram_contact_deliveries(contact_id):
+            if not store.begin_telegram_contact_delivery(contact_id, recipient):
+                continue
+            try:
+                contact_label = (
+                    "Telegram username" if item["contact_type"] == "username"
+                    else "Номер телефона"
+                )
+                context = [
+                    f"Отдельно прислали контакт в Avito: {contact_label}.",
+                    f"Контакт: {item['contact_value']}",
+                    *_dialog_context(item, chat_url),
+                ]
+                _api_call(token, "sendMessage", {
+                    "chat_id": recipient,
+                    "text": "\n".join(context),
+                    "disable_web_page_preview": True,
+                }, opener=opener)
+            except Exception as exc:
+                store.finish_telegram_contact_delivery(contact_id, recipient, sent=False)
+                unknown += 1
+                LOGGER.warning("telegram_contact_unknown error_type=%s", type(exc).__name__)
+                continue
+            store.finish_telegram_contact_delivery(contact_id, recipient, sent=True)
             sent += 1
     if sent or unknown:
         LOGGER.info("telegram_delivery sent=%d unknown=%d", sent, unknown)
