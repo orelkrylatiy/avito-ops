@@ -998,7 +998,11 @@ class LiveCDPReader:
                     raise ReconRequired("The selected Slovak conversation row is ambiguous.")
                 stage = "click"
                 try:
-                    await target.click(timeout=5000)
+                    # Messenger switches conversations with client-side routing.
+                    # Waiting for a full navigation here can time out after the
+                    # click already opened the channel, so wait on the verified
+                    # route and thread markers below instead.
+                    await target.click(timeout=5000, no_wait_after=True)
                     stage = "wait_for_thread"
                     await page.wait_for_function(
                         """(id) => {

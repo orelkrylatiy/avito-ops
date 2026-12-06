@@ -291,7 +291,10 @@ async def send_autonomous_message(
 
     phase = "click"
     try:
-        await send_button.click(timeout=5000)  # one click, never retried
+        # Sending updates this SPA thread without a document navigation. Do not
+        # let Playwright wait for a navigation after the one permitted click;
+        # the stable outgoing ID check below is the confirmation boundary.
+        await send_button.click(timeout=5000, no_wait_after=True)  # one click, never retried
         phase = "visible_confirmation"
         verified = {}
         for _ in range(60):
