@@ -966,6 +966,13 @@ class LiveCDPReader:
                 ):
                     unchanged_rows += 1
                     continue
+                if chat_created_preview:
+                    # The exact, verified system preview can already be read
+                    # because inspection opened it. Route that single event by
+                    # its stable channel ID and verify the full thread there.
+                    self.force_chat_ids.add(row["id"])
+                    self.force_chat_listing_ids[row["id"]] = listing.id
+                    continue
                 if (row["id"] in self.force_chat_ids or chat_created_preview) and row.get("read") != "false":
                     changed_signals += 1
                 if row["id"] in attempted_dialog_ids:
@@ -1076,13 +1083,18 @@ class LiveCDPReader:
                     "https://www.avito.ru/profile/messenger/channel/"
                     + quote(chat_id, safe="~._-")
                 )
-                await target_page.goto(
-                    target_url, wait_until="domcontentloaded", timeout=15000
-                )
+                await target_page.goto(target_url, wait_until="commit", timeout=15000)
                 await target_page.wait_for_function(
-                    "location.origin === 'https://www.avito.ru' && "
-                    "location.pathname.startsWith('/profile/messenger/channel/') && "
-                    "!!document.querySelector('[data-marker=\"messagesHistory/list\"]')",
+                    """() => {
+                      const history = document.querySelector('[data-marker="messagesHistory/list"]');
+                      const roots = history ? [...history.querySelectorAll('[data-marker="message"]')] : [];
+                      const eventsReady = roots.length > 0 && roots.every(root => {
+                        const marker = root.querySelector('[data-marker="platformMessage/text"]');
+                        return !marker || !!(marker.innerText || marker.textContent || root.innerText || root.textContent || '').trim();
+                      });
+                      return location.origin === 'https://www.avito.ru' &&
+                        location.pathname.startsWith('/profile/messenger/channel/') && eventsReady;
+                    }""",
                     timeout=15000,
                 )
                 snapshot = await self._thread_snapshot(target_page, listing.id)
