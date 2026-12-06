@@ -65,8 +65,10 @@ _SOURCE_CHECK_JS = r"""(arg) => {
     ? ('value' in composer ? composer.value : (composer.innerText || composer.textContent || '')) : null;
   const matches = messages.filter(message => message && message.direction === 'out'
     && norm(message.text) === norm(arg.body) && !arg.beforeIds.includes(message.id));
-  const platformEvents = allRoots.map(el => el.querySelector('[data-marker="platformMessage/text"]'))
-    .filter(Boolean).map(el => norm(el.innerText || el.textContent || ''));
+  const platformEvents = allRoots.map(el => {
+    const marker = el.querySelector('[data-marker="platformMessage/text"]');
+    return marker ? norm(marker.innerText || marker.textContent || el.innerText || el.textContent || '') : '';
+  }).filter(Boolean);
   const emptyChatCreated = platformEvents.length > 0 && platformEvents.every(text =>
     /^✏️?\s*пользователь создал чат, но пока ничего не написал\.\s*напишите первыми и ускорьте вашу сделку!?$/iu.test(text)
   );

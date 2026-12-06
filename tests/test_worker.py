@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from avito_worker.adapters import (
-    FixtureReader, LiveCDPReader, _INSTALL_INBOX_OBSERVER_JS, _row_needs_read,
+    FixtureReader, LiveCDPReader, _INSTALL_INBOX_OBSERVER_JS, _LIVE_THREAD_JS,
+    _is_chat_created_preview, _row_needs_read,
     normalize_live_snapshot, normalize_live_thread,
 )
 from avito_worker.browser_session import (
@@ -73,6 +74,15 @@ class WorkerTest(unittest.TestCase):
         self.assertTrue(_row_needs_read(
             signature="same", previous_signature="same", read_state="true", forced=True,
         ))
+
+    def test_exact_chat_created_preview_is_opened_even_when_already_read(self):
+        event = "✏️ Пользователь создал чат, но пока ничего не написал. Напишите первыми и ускорьте вашу сделку!"
+        self.assertTrue(_is_chat_created_preview(event))
+        self.assertTrue(_row_needs_read(
+            signature="same", previous_signature="same", read_state="true", forced=True,
+        ))
+        self.assertFalse(_is_chat_created_preview(event + " Спасибо"))
+        self.assertIn("el.innerText || el.textContent", _LIVE_THREAD_JS)
 
     def test_inbox_observer_watches_dialog_state_and_preview_without_opening_chats(self):
         self.assertIn("new MutationObserver", _INSTALL_INBOX_OBSERVER_JS)

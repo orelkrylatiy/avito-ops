@@ -110,6 +110,12 @@ def _row_signature(row: dict[str, Any]) -> str:
     )).encode("utf-8")).hexdigest()
 
 
+def _is_chat_created_preview(text: object) -> bool:
+    if not isinstance(text, str):
+        return False
+    return bool(_EMPTY_CHAT_CREATED_TEXT.fullmatch(" ".join(text.split())))
+
+
 def _valid_timestamp(value: str) -> bool:
     try:
         parsed = datetime.fromisoformat(value)
@@ -483,7 +489,9 @@ _LIVE_THREAD_JS = r"""(arg) => {
     const found = messageFor(el);
     if (!found) return source ? {
       kind: 'platform_system', source_marker: source,
-      text: (el.querySelector('[data-marker="platformMessage/text"]')?.innerText || '').trim(),
+      text: (el.querySelector('[data-marker="platformMessage/text"]')?.innerText ||
+        el.querySelector('[data-marker="platformMessage/text"]')?.textContent ||
+        el.innerText || el.textContent || '').trim(),
     } : {kind: 'unknown'};
     const message = found.message;
     const senderId = String(message.fromUid || '');
@@ -944,6 +952,7 @@ class LiveCDPReader:
                 previous_signature = self._row_signatures.get(row["id"])
                 self._row_signatures[row["id"]] = signature
                 signature_changed = previous_signature is not None and signature != previous_signature
+                chat_created_preview = _is_chat_created_preview(row.get("preview"))
                 if row.get("read") == "false" and (previous_signature is None or signature_changed):
                     unread_signals += 1
                 elif signature_changed:
@@ -951,13 +960,13 @@ class LiveCDPReader:
                 if not _row_needs_read(
                     signature=signature, previous_signature=previous_signature,
                     read_state=row.get("read"),
-                    forced=row["id"] in self.force_chat_ids,
+                    forced=row["id"] in self.force_chat_ids or chat_created_preview,
                     scan_all=self.scan_all_routes,
                     establishing_baseline=not self._baseline_established,
                 ):
                     unchanged_rows += 1
                     continue
-                if row["id"] in self.force_chat_ids and row.get("read") != "false":
+                if (row["id"] in self.force_chat_ids or chat_created_preview) and row.get("read") != "false":
                     changed_signals += 1
                 if row["id"] in attempted_dialog_ids:
                     continue
@@ -979,9 +988,16 @@ class LiveCDPReader:
                     await target.click(timeout=5000)
                     stage = "wait_for_thread"
                     await page.wait_for_function(
-                        """(id) => location.origin === 'https://www.avito.ru' &&
-                        location.pathname === '/profile/messenger/channel/' + id &&
-                        !!document.querySelector('[data-marker="messagesHistory/list"]')""",
+                        """(id) => {
+                          const history = document.querySelector('[data-marker="messagesHistory/list"]');
+                          const roots = history ? [...history.querySelectorAll('[data-marker="message"]')] : [];
+                          const eventsReady = roots.length > 0 && roots.every(root => {
+                            const marker = root.querySelector('[data-marker="platformMessage/text"]');
+                            return !marker || !!(marker.innerText || marker.textContent || root.innerText || root.textContent || '').trim();
+                          });
+                          return location.origin === 'https://www.avito.ru' &&
+                            location.pathname === '/profile/messenger/channel/' + id && eventsReady;
+                        }""",
                         arg=row["id"], timeout=15000,
                     )
                     stage = "read_thread"
