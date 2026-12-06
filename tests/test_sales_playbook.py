@@ -1,6 +1,8 @@
 import unittest
 from dataclasses import replace
+from datetime import datetime, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from avito_worker.humanizer import (
     build_chat_reply_request,
@@ -8,11 +10,21 @@ from avito_worker.humanizer import (
     build_humanizer_request,
     run_chat_synthetic,
 )
-from avito_worker.listing_config import Listing, Offer
+from avito_worker.listing_config import Listing, Offer, TrialSchedule
 from avito_worker.sales_engine import SalesEngine, SalesRuntimeContext
 
 
 class SalesPlaybookRequestTests(unittest.TestCase):
+    @staticmethod
+    def trial_schedule():
+        return TrialSchedule(
+            timezone="Europe/Moscow",
+            weekdays_start=time(14), weekdays_end=time(19),
+            weekends_start=time(12), weekends_end=time(20),
+            weekdays_proposals=(time(16), time(17), time(18)),
+            weekends_proposals=(time(14), time(16), time(18)),
+        )
+
     def listing(self, **kwargs):
         values = {
             "id": "slovak",
@@ -142,7 +154,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("не запрашивай внешний контакт до ответа клиента", rules)
         self.assertIs(request.ask_question_override, True)
 
-    def test_goal_response_is_followed_by_a_phone_or_username_request(self):
+    def test_goal_response_proposes_trial_before_asking_for_contact(self):
         plan = SalesEngine().plan_reply(
             self.listing(), SalesRuntimeContext(),
             latest_message="Хочу учить словацкий для работы.",
@@ -151,10 +163,82 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                           ("user", "Хочу учить словацкий для работы.")],
         )
         rules = "\n".join(plan.business_rules)
-        self.assertEqual(plan.action, "request_external_contact")
-        self.assertIn("номер телефона или Telegram username", rules)
+        self.assertEqual(plan.action, "offer_trial")
+        self.assertIn("Не проси телефон или Telegram", rules)
         self.assertNotIn("Задай вопрос о цели", rules)
-        self.assertIn("цель уже выяснена", rules)
+
+    def test_goal_acknowledgement_does_not_echo_and_offers_next_day_trial(self):
+        now = datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+        plan = SalesEngine().plan_reply(
+            self.listing(trial_schedule=self.trial_schedule()),
+            SalesRuntimeContext(),
+            latest_message="Понял, тогда будем готовиться к словацкому для учебы",
+            conversation=[("user", "Понял, тогда будем готовиться к словацкому для учебы")],
+            now=now,
+        )
+        self.assertEqual(plan.action, "offer_trial")
+        self.assertEqual(
+            plan.context["trial_proposal"]["label"],
+            "завтра, 7 декабря в 16:00 по Москве",
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertIn("Не копируй, не цитируй и не пересказывай формулировку", rules)
+        self.assertIn("коротко и доброжелательно", rules)
+        self.assertIn("Не проси телефон или Telegram", rules)
+
+    def test_trial_confirmation_price_approval_then_contact_is_required(self):
+        listing = self.listing(trial_schedule=self.trial_schedule())
+        now = datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+        history = [("user", "Хочу учить словацкий для учёбы")]
+        offer = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(), latest_message=history[-1][1],
+            conversation=history, now=now,
+        )
+        self.assertEqual(offer.action, "offer_trial")
+        self.assertEqual(
+            offer.context["trial_proposal"]["label"],
+            "завтра, 7 декабря в 16:00 по Москве",
+        )
+
+        proposed = "Могу предложить бесплатное пробное завтра, 7 декабря в 16:00 по Москве. Подойдёт?"
+        after_slot_confirmation = [
+            *history, ("assistant", proposed), ("user", "Да, подходит"),
+        ]
+        price_request = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(), latest_message="Да, подходит",
+            conversation=after_slot_confirmation, now=now,
+        )
+        self.assertEqual(price_request.action, "confirm_trial_price")
+        rules = "\n".join(price_request.business_rules)
+        self.assertIn("пробное бесплатное", rules)
+        self.assertIn("попроси явно подтвердить, подходит ли цена", rules)
+        self.assertIn("Не проси телефон или Telegram до согласия клиента с ценой", rules)
+        self.assertIn("Сейчас не запрашивай внешний контакт", rules)
+
+        price_quote = "Пробное бесплатное, дальше 1 234 ₽. Такая цена подходит?"
+        after_price_confirmation = [
+            *after_slot_confirmation, ("assistant", price_quote), ("user", "Да, подходит"),
+        ]
+        contact_request = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(), latest_message="Да, подходит",
+            conversation=after_price_confirmation, now=now,
+        )
+        self.assertEqual(contact_request.action, "request_external_contact")
+        self.assertIn("номер телефона или Telegram username", "\n".join(contact_request.business_rules))
+
+    def test_trial_proposal_uses_weekend_window_and_only_tomorrow(self):
+        listing = self.listing(trial_schedule=self.trial_schedule())
+        now = datetime(2026, 12, 4, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+        plan = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(), latest_message="Хочу учить словацкий для работы",
+            conversation=[("user", "Хочу учить словацкий для работы")], now=now,
+        )
+        self.assertEqual(
+            plan.context["trial_proposal"]["label"],
+            "завтра, 5 декабря в 14:00 по Москве",
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertIn("Не предлагай сегодня или более поздние дни", rules)
 
     def test_teacher_telegram_is_shared_only_when_client_asks(self):
         listing = self.listing(offer=replace(

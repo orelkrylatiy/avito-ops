@@ -33,6 +33,19 @@ class Offer:
 
 
 @dataclass(frozen=True)
+class TrialSchedule:
+    """Owner-approved local-time windows and preferred trial start times."""
+
+    timezone: str
+    weekdays_start: time
+    weekdays_end: time
+    weekends_start: time
+    weekends_end: time
+    weekdays_proposals: tuple[time, ...]
+    weekends_proposals: tuple[time, ...]
+
+
+@dataclass(frozen=True)
 class Listing:
     """Resolved listing route combined with its external persona profile."""
 
@@ -63,6 +76,7 @@ class Listing:
     persona_instructions: str = ""
     chat_created_welcome: str | None = None
     next_day_availability: str | None = None
+    trial_schedule: TrialSchedule | None = None
 
 
 def _optional_text(value, field_name: str) -> str | None:
@@ -242,6 +256,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         "voice_examples", "automation", "pair_price_followup_template",
         "chat_created_welcome",
         "next_day_availability",
+        "trial_schedule",
     }
     if (
         not isinstance(raw, dict)
@@ -299,6 +314,50 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
                 raise ValueError
         except ValueError as exc:
             raise ValueError(f"invalid next-day availability: {expected_id}") from exc
+    raw_schedule = raw.get("trial_schedule")
+    trial_schedule = None
+    if raw_schedule is not None:
+        required_schedule_keys = {
+            "timezone", "weekdays", "weekends", "weekdays_proposals", "weekends_proposals",
+        }
+        if not isinstance(raw_schedule, dict) or set(raw_schedule) != required_schedule_keys:
+            raise ValueError(f"invalid trial schedule: {expected_id}")
+        schedule_tz = raw_schedule["timezone"]
+        if schedule_tz != "Europe/Moscow":
+            raise ValueError(f"invalid trial schedule timezone: {expected_id}")
+        try:
+            ZoneInfo(schedule_tz)
+            windows = {}
+            for key in ("weekdays", "weekends"):
+                value = raw_schedule[key]
+                if not isinstance(value, dict) or set(value) != {"start", "end"}:
+                    raise ValueError
+                start, end = time.fromisoformat(value["start"]), time.fromisoformat(value["end"])
+                if start.tzinfo or end.tzinfo or start >= end:
+                    raise ValueError
+                windows[key] = (start, end)
+            proposals = {}
+            for key, window_key in (("weekdays_proposals", "weekdays"),
+                                    ("weekends_proposals", "weekends")):
+                values = raw_schedule[key]
+                if not isinstance(values, list) or not values:
+                    raise ValueError
+                parsed = tuple(time.fromisoformat(item) for item in values)
+                start, end = windows[window_key]
+                if any(item.tzinfo or not start <= item < end for item in parsed):
+                    raise ValueError
+                if len(set(parsed)) != len(parsed):
+                    raise ValueError
+                proposals[key] = parsed
+            trial_schedule = TrialSchedule(
+                timezone=schedule_tz,
+                weekdays_start=windows["weekdays"][0], weekdays_end=windows["weekdays"][1],
+                weekends_start=windows["weekends"][0], weekends_end=windows["weekends"][1],
+                weekdays_proposals=proposals["weekdays_proposals"],
+                weekends_proposals=proposals["weekends_proposals"],
+            )
+        except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError(f"invalid trial schedule: {expected_id}") from exc
     follow_enabled, follow_delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
         _parse_automation(raw.get("automation", {}))
     )
@@ -330,6 +389,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         persona_instructions=instructions.strip(),
         chat_created_welcome=chat_created_welcome.strip() if chat_created_welcome else None,
         next_day_availability=next_day_availability,
+        trial_schedule=trial_schedule,
     )
 
 

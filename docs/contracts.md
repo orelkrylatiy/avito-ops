@@ -185,9 +185,21 @@ listing route; changing the listing or making the route unresolved invalidates
 the stored state. Missing state is returned as absent, never guessed. The Sales
 Engine derives limited goal, contact request/receipt and prior-price-response
 signals from the verified recent transcript to prevent repeated asks. It does
-not retain handles or extracted customer text. Price acceptance, availability,
-confirmed slots, level, refusal and opt-out are not inferred from arbitrary
-free text.
+not retain handles or extracted customer text. Price acceptance and agreed
+trial slots are not inferred from arbitrary free text: the deterministic checks
+require a configured price or exact configured slot in the prior seller turn,
+followed by a clear affirmative reply. Availability, level, refusal and opt-out
+are not inferred from arbitrary free text.
+
+Personas may configure a `trial_schedule` with Moscow-time weekday/weekend
+windows and ordered proposal times. The Worker offers one unused configured
+start time for tomorrow and labels it as a proposal, not a completed booking.
+It treats the slot as agreed only when the client's next verified message
+clearly accepts that exact proposal. It then states the configured free-trial
+and regular price terms and waits for explicit price approval. An external
+contact request is allowed only after both the exact slot and the price are
+approved. These agreements remain in the verified conversation history; the
+Worker does not create an external calendar event.
 
 The shared private sales strategy and selected persona instructions are included
 in the SalesPlan's trusted business rules, not embedded into the bounded JSON

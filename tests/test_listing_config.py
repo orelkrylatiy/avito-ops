@@ -92,6 +92,32 @@ class ListingRoutingTests(unittest.TestCase):
             )["sk"]
         self.assertEqual(listing.playbook, "PRIVATE_SHARED_SALES_STRATEGY")
 
+    def test_owner_configured_weekday_and_weekend_trial_windows_load(self):
+        routes = [{
+            "id": "sk", "name": "Slovak", "persona_id": "slovak-tutor",
+            "enabled": True, "timezone": "Europe/Moscow",
+        }]
+        schedule = {
+            "timezone": "Europe/Moscow",
+            "weekdays": {"start": "14:00", "end": "19:00"},
+            "weekends": {"start": "12:00", "end": "20:00"},
+            "weekdays_proposals": ["16:00", "17:00", "18:00"],
+            "weekends_proposals": ["14:00", "16:00", "18:00"],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(
+                Path(directory), routes,
+                {"slovak-tutor": self.persona(trial_schedule=schedule)},
+            )
+            listing = load_listings(path, persona_dir=persona_dir)["sk"]
+        self.assertEqual(listing.trial_schedule.timezone, "Europe/Moscow")
+        self.assertEqual(listing.trial_schedule.weekdays_start.isoformat(), "14:00:00")
+        self.assertEqual(listing.trial_schedule.weekends_end.isoformat(), "20:00:00")
+        self.assertEqual(
+            [item.isoformat() for item in listing.trial_schedule.weekdays_proposals],
+            ["16:00:00", "17:00:00", "18:00:00"],
+        )
+
     def test_pair_price_followup_template_loads_only_with_approved_pair_offer(self):
         routes = [{
             "id": "sk", "name": "Slovak", "persona_id": "slovak-tutor",

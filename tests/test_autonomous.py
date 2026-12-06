@@ -16,6 +16,41 @@ from avito_worker.store import Store
 
 
 class GeneratedMessageGuardTests(unittest.TestCase):
+    def test_humanizer_rejects_long_client_echo_but_allows_short_acknowledgement(self):
+        from types import SimpleNamespace
+        from avito_worker.humanizer import _validate_action_copy, _validate_no_long_echo
+
+        request = SimpleNamespace(conversation=[SimpleNamespace(
+            content="Понял, тогда будем готовиться к словацкому для учебы",
+        )])
+        _validate_no_long_echo("О, классная цель!", request)
+        with self.assertRaisesRegex(OperationBlocked, "echoes the client's wording"):
+            _validate_no_long_echo(
+                "Будем готовиться к словацкому для учебы, это хорошая цель.", request,
+            )
+
+        proposal = "завтра, 7 декабря в 16:00 по Москве"
+        request = SimpleNamespace(
+            context={
+                "sales_decision": {"action": "offer_trial"},
+                "trial_proposal": {"label": proposal},
+                "offer": {},
+            },
+        )
+        _validate_action_copy(
+            f"О, классная цель! Могу предложить пробное {proposal} — подойдёт?", request,
+        )
+        with self.assertRaisesRegex(OperationBlocked, "omitted the selected Moscow slot"):
+            _validate_action_copy("Завтра в удобное время?", request)
+
+        request.context = {
+            "sales_decision": {"action": "request_external_contact"},
+            "conversation_state": {"confirmed_trial_slot": None, "price_state": "accepted"},
+            "offer": {},
+        }
+        with self.assertRaisesRegex(OperationBlocked, "premature"):
+            _validate_action_copy("Оставьте Telegram?", request)
+
     def test_identity_questions_require_human_review(self):
         for text in (
             "Вы ИИ?", "Вы бот или реальный человек?", "С кем я сейчас общаюсь?",
@@ -27,6 +62,10 @@ class GeneratedMessageGuardTests(unittest.TestCase):
 
     def test_russian_guard_rejects_slovak_and_multiple_ctas(self):
         validate_generated_body("Спасибо, напишите удобное время.", kind="reply")
+        validate_generated_body(
+            "Пришлите ваш юзернейм в Telegram (можно просто username), и продолжим там)",
+            kind="reply",
+        )
         with self.assertRaisesRegex(OperationBlocked, "Russian-language"):
             validate_generated_body("Aký je váš cieľ pri učení slovenčiny?", kind="reply")
         with self.assertRaisesRegex(OperationBlocked, "combines scheduling and contact"):

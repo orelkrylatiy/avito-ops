@@ -107,6 +107,82 @@ _RUSSIAN_GREETING = re.compile(
 )
 
 
+def _validate_no_long_echo(body: str, request) -> None:
+    """Reject copied five-word phrases from the latest client turn."""
+    conversation = getattr(request, "conversation", ())
+    if not conversation:
+        return
+    last_message = conversation[-1]
+    source = getattr(last_message, "content", "")
+    if not isinstance(source, str):
+        return
+    def words(text: str) -> list[str]:
+        return re.findall(r"[a-zа-яё0-9]+", text.casefold())
+
+    source_words, output_words = words(source), words(body)
+    if len(source_words) < 5:
+        return
+    output_grams = {
+        tuple(output_words[index:index + 5])
+        for index in range(max(0, len(output_words) - 4))
+    }
+    if any(tuple(source_words[index:index + 5]) in output_grams
+           for index in range(len(source_words) - 4)):
+        from .guards import OperationBlocked
+        raise OperationBlocked("Generated reply echoes the client's wording")
+
+
+def _validate_action_copy(body: str, request) -> None:
+    from .autonomous_sender import _USERNAME_OR_TELEGRAM_LINK
+    from .guards import OperationBlocked
+
+    context = getattr(request, "context", {}) or {}
+    decision = context.get("sales_decision", {})
+    action = decision.get("action")
+    if action == "offer_trial":
+        proposal = context.get("trial_proposal")
+        if proposal:
+            if proposal.get("label", "").casefold() not in body.casefold():
+                raise OperationBlocked("Generated trial reply omitted the selected Moscow slot")
+            if not re.search(r"пробн\w*", body, re.I) or body.count("?") != 1:
+                raise OperationBlocked("Generated trial reply must mention the trial and ask for confirmation")
+    elif action == "confirm_trial_price":
+        offer = context.get("offer", {})
+        amount = offer.get("price_rub")
+        numbers = {
+            re.sub(r"\D", "", token)
+            for token in re.findall(r"\d(?:[\d\s.,\u00a0\u202f]*\d)?", body)
+        }
+        if (
+            amount is None or str(amount) not in numbers
+            or not re.search(r"бесплатн\w*", body, re.I)
+            or body.count("?") != 1
+        ):
+            raise OperationBlocked("Generated reply must state the free trial, approved price, and ask for approval")
+        unit = str(offer.get("price_unit") or "").casefold()
+        if unit in {"час", "за час", "hour", "per hour"} and not re.search(
+            r"(?:в|за)\s+час|/\s*час", body, re.I
+        ):
+            raise OperationBlocked("Generated reply omitted the approved hourly price unit")
+    elif action == "request_external_contact":
+        state = context.get("conversation_state", {})
+        if not state.get("confirmed_trial_slot") or state.get("price_state") != "accepted":
+            raise OperationBlocked("Contact request is premature before trial and price confirmation")
+        if (
+            not re.search(r"(?:telegram|телеграм|тг|username|юзернейм|телефон|номер)", body, re.I)
+            or body.count("?") != 1
+        ):
+            raise OperationBlocked("Generated reply must directly ask for Telegram or a phone number")
+    handles = _USERNAME_OR_TELEGRAM_LINK.findall(body)
+    allowed = (
+        context.get("offer", {}).get("share_on_request_handle")
+        if action == "share_teacher_contact"
+        else None
+    )
+    if handles and (not allowed or any(handle.casefold() != allowed.casefold() for handle in handles)):
+        raise OperationBlocked("Generated reply copied or disclosed an unapproved username/link")
+
+
 def _validate_russian_or_retry(
     framework, request, body: str, *, kind: str, require_greeting: bool = False,
 ) -> str:
@@ -116,6 +192,8 @@ def _validate_russian_or_retry(
 
     try:
         validate_generated_body(body, kind=kind, language="ru")
+        _validate_no_long_echo(body, request)
+        _validate_action_copy(body, request)
         if require_greeting and not _RUSSIAN_GREETING.match(body):
             raise OperationBlocked("First reply must begin with a Russian greeting")
         return body
@@ -134,6 +212,11 @@ def _validate_russian_or_retry(
                 "Не используй словацкие или чешские фразы и не отвечай на языке клиента."
             )
         request.business_rules.append(
+            "Предыдущий вариант повторил слова клиента или нарушил текущий этап продажи. "
+            "Перепиши кратко и естественно, не цитируй и не пересказывай клиента. "
+            "Соблюдай строгую последовательность согласования слота, цены и контакта."
+        )
+        request.business_rules.append(
             "Предыдущий вариант нарушил формат. Новый ответ должен быть не длиннее двух "
             "коротких предложений и содержать максимум один вопрос. Не ставь точку после "
             "сокращений как отдельное предложение и не добавляй третью фразу."
@@ -143,6 +226,8 @@ def _validate_russian_or_retry(
         raise ValueError(f"Humanizer returned an invalid {kind} retry")
     body = str(result).strip()
     validate_generated_body(body, kind=kind, language="ru")
+    _validate_no_long_echo(body, request)
+    _validate_action_copy(body, request)
     if require_greeting and not _RUSSIAN_GREETING.match(body):
         raise ValueError("Humanizer first reply did not begin with a Russian greeting")
     return body

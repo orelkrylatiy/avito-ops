@@ -6,6 +6,7 @@ on Humanizer, browser automation, model providers or message delivery.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
+from datetime import datetime, time, timedelta
 import re
 import unicodedata
 from typing import Any
@@ -13,6 +14,96 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .contacts import extract_contacts
 from .listing_config import Listing
+
+
+_MONTHS_RU = (
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)
+
+
+def _trial_proposal(listing: Listing, conversation, now: datetime | None):
+    """Choose an unused exact start time for tomorrow from the private schedule."""
+    schedule = listing.trial_schedule
+    if schedule is None:
+        return None
+    zone = ZoneInfo(schedule.timezone)
+    current = (now or datetime.now(zone)).astimezone(zone)
+    tomorrow = current.date() + timedelta(days=1)
+    weekend = tomorrow.weekday() >= 5
+    options = schedule.weekends_proposals if weekend else schedule.weekdays_proposals
+    start = schedule.weekends_start if weekend else schedule.weekdays_start
+    end = schedule.weekends_end if weekend else schedule.weekdays_end
+    offered = "\n".join(text for role, text in conversation if role == "assistant")
+    for candidate in options:
+        if not start <= candidate < end:
+            continue
+        date_text = f"{tomorrow.day} {_MONTHS_RU[tomorrow.month - 1]}"
+        label = f"завтра, {date_text} в {candidate.strftime('%H:%M')} по Москве"
+        if label.casefold() in offered.casefold():
+            continue
+        return {
+            "label": label,
+            "date": tomorrow.isoformat(),
+            "time": candidate.strftime("%H:%M"),
+            "window": f"{start.strftime('%H:%M')}–{end.strftime('%H:%M')} МСК",
+            "timezone": schedule.timezone,
+        }
+    return None
+
+
+def _affirmative(text: str) -> bool:
+    clean = " ".join(text.casefold().split())
+    if re.search(r"\b(?:нет|не подходит|не устраивает|дороговато|дорого|позже|подумаю)\b", clean):
+        return False
+    return bool(re.match(
+        r"^(?:да|ага|хорошо|отлично|подходит|мне\s+подходит|цена\s+подходит|"
+        r"устраивает|согласен|согласна|"
+        r"договорились|давайте|ок(?:ей)?|конечно)\b",
+        clean,
+    ))
+
+
+def _trial_slot_from_pair(assistant_text: str, user_text: str, listing: Listing,
+                          now: datetime | None):
+    """Return the proposed slot only after an affirmative reply to our exact offer."""
+    if not _affirmative(user_text) or not re.search(r"\bпробн\w*\b", assistant_text, re.I):
+        return None
+    schedule = listing.trial_schedule
+    if schedule is None:
+        return None
+    zone = ZoneInfo(schedule.timezone)
+    current = (now or datetime.now(zone)).astimezone(zone)
+    tomorrow = current.date() + timedelta(days=1)
+    match = re.search(
+        r"завтра,\s*(\d{1,2})\s+(" + "|".join(_MONTHS_RU)
+        + r")\s+в\s+(\d{2}:\d{2})\s+по\s+москве",
+        assistant_text,
+        re.I,
+    )
+    if not match or (int(match[1]), _MONTHS_RU.index(match[2].casefold())) != (
+        tomorrow.day, tomorrow.month - 1,
+    ):
+        return None
+    try:
+        proposed = time.fromisoformat(match[3])
+    except ValueError:
+        return None
+    weekend = tomorrow.weekday() >= 5
+    options = schedule.weekends_proposals if weekend else schedule.weekdays_proposals
+    if proposed not in options:
+        return None
+    return f"завтра, {tomorrow.day} {_MONTHS_RU[tomorrow.month - 1]} в {match[3]} по Москве"
+
+
+def _quoted_price_in_text(text: str, price: int | None) -> bool:
+    if price is None:
+        return False
+    numbers = {
+        re.sub(r"\D", "", token)
+        for token in re.findall(r"\d(?:[\d\s.,\u00a0\u202f]*\d)?", text)
+    }
+    return str(price) in numbers and bool(re.search(r"(?:₽|руб|рубл|в\s+час|/час)", text, re.I))
 
 
 @dataclass(frozen=True)
@@ -210,7 +301,8 @@ class SalesEngine:
     )
     _PRICE_OBJECTION = re.compile(
         r"(?:дорого|дороговато|слишком\s+дорог|не\s+по\s+карману|"
-        r"высокая\s+цена|дорогая\s+цена)",
+        r"высокая\s+цена|дорогая\s+цена|не\s+устраивает\s+(?:цена|стоимость)|"
+        r"(?:цена|стоимость)\s+не\s+подходит)",
         re.IGNORECASE,
     )
     _TRIAL_QUESTION = re.compile(
@@ -292,6 +384,10 @@ class SalesEngine:
         r"(?:телефон|номер|username|ник|контакт)",
         re.IGNORECASE,
     )
+    _DEFERRED = re.compile(
+        r"(?:подумаю|позже|не сейчас|вернусь к этому|надо подумать|пока не готов)",
+        re.IGNORECASE,
+    )
 
     # These are stable machine action IDs, not sales copy or prompt instructions.
     # Detailed selling strategy is loaded from the private shared playbook/persona.
@@ -314,10 +410,12 @@ class SalesEngine:
         *,
         latest_message: str | None = None,
         conversation: list[tuple[str, str]] | None = None,
+        now: datetime | None = None,
     ) -> SalesPlan:
         state = self._coerce_state(state)
         if conversation is not None:
             state = self._derive_state_from_history(state, conversation)
+            state = self._derive_booking_state(state, listing, conversation, now)
         if not listing.enabled:
             return self._blocked(state, "listing_disabled")
         if state.do_not_contact:
@@ -345,6 +443,8 @@ class SalesEngine:
             return self._blocked(state, "client_opted_out")
         if state.client_refused or intent == "refusal":
             action, message_type = "respect_refusal", "chat_reply"
+        elif self._DEFERRED.search(latest_message or ""):
+            action, message_type = "continue_after_quote", "chat_reply"
         elif intent == "teacher_contact_request":
             if listing.offer.share_on_request_channel and listing.offer.share_on_request_handle:
                 action, message_type = "share_teacher_contact", "chat_reply"
@@ -352,6 +452,20 @@ class SalesEngine:
                 action, message_type = "continue_after_quote", "chat_reply"
         elif client_shared_contact:
             action, message_type = "acknowledge_received_contact", "chat_reply"
+        elif state.confirmed_trial_slot and state.price_state != "accepted":
+            if intent == "price_question":
+                action, message_type = "answer_price_question", "chat_reply"
+            elif intent == "price_objection":
+                action, message_type = "handle_price_objection", "objection"
+            elif intent == "trial_question":
+                action, message_type = "confirm_trial_price", "chat_reply"
+            else:
+                action, message_type = "confirm_trial_price", "chat_reply"
+        elif state.confirmed_trial_slot and state.price_state == "accepted":
+            if not state.client_contact_received and not state.contact_requested:
+                action, message_type = "request_external_contact", "chat_reply"
+            else:
+                action, message_type = "continue_after_quote", "chat_reply"
         elif is_uninspected_image:
             action, message_type = "clarify_uninspected_image", "chat_reply"
         elif intent == "price_objection" and state.price_state in {"quoted", "declined"}:
@@ -364,20 +478,26 @@ class SalesEngine:
             action, message_type = "coordinate_time", "scheduling"
         elif (
             state.client_goal
-            and state.stage in {"discovery", "qualified"}
-            and not state.contact_requested
-            and not state.client_contact_received
+            and state.confirmed_trial_slot is None
+            and latest_message is not None
+            and state.stage in {"unknown", "new", "discovery", "qualified", "price_accepted"}
         ):
-            action, message_type = "request_external_contact", "chat_reply"
+            action, message_type = "offer_trial", "chat_reply"
         else:
             action, message_type = self._STAGE_ACTIONS[state.stage]
         # Objective is a stable action key. Human-readable instructions come
         # exclusively from the external shared strategy and selected persona.
         objective = action
 
+        proposal = (
+            _trial_proposal(listing, self._validate_history(conversation), now)
+            if conversation is not None and action in {"offer_trial", "coordinate_time"}
+            else None
+        )
         plan = self._build_plan(
             listing, state, action=action, objective=objective,
             message_type=message_type, followup=False, buyer_intent=intent,
+            trial_proposal=proposal,
         )
         if first_seller_reply:
             plan = replace(
@@ -402,9 +522,10 @@ class SalesEngine:
                 plan,
                 business_rules=(
                     *plan.business_rules,
-                    "Клиент уже рассказал о цели занятий, а внешний контакт ещё не запрашивали. "
-                    f"Теперь попроси один контакт из настроенного offer: {listing.offer.contact_channel}. "
-                    "Не повторяй вопрос о цели.",
+                    "Клиент уже подтвердил точный слот пробного и согласился с ценой; "
+                    f"только теперь попроси один контакт из настроенного offer: {listing.offer.contact_channel}. "
+                    "Назови конкретный канал или номер телефона, не ограничивайся словом "
+                    "«контакт». Не повторяй цель и не копируй данные клиента.",
                 ),
             )
         if action == "share_teacher_contact":
@@ -522,6 +643,7 @@ class SalesEngine:
         message_type: str,
         followup: bool,
         buyer_intent: str = "unknown",
+        trial_proposal: dict[str, str] | None = None,
     ) -> SalesPlan:
         facts = dict(listing.facts) if isinstance(listing.facts, dict) else {}
         offer = _approved_offer(listing, state)
@@ -543,6 +665,7 @@ class SalesEngine:
             "listing_timezone": listing.timezone,
             "listing": {"id": listing.id, "name": listing.name},
             "approved_facts": facts,
+            "trial_proposal": trial_proposal,
         }
         rules = [
             f"Sales Engine decision: action={action}; stage={state.stage}; objective={objective}",
@@ -570,7 +693,7 @@ class SalesEngine:
                 "вопрос о цели, цене, времени или контакт."
             )
         else:
-            self._scheduling_rules(rules, state, listing)
+            self._scheduling_rules(rules, state, listing, trial_proposal)
             self._contact_rules(rules, offer, state, action=action)
         if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
             rules.append(
@@ -606,7 +729,7 @@ class SalesEngine:
                     and not state.contact_requested
                     and not state.client_contact_received
                 ):
-                    price_rule += " Попроси один контакт из настроенного offer."
+                    price_rule += " Спроси, подходит ли эта цена; контакт до согласия не проси."
             if offer["pair_price_rub"] is not None and not followup:
                 pair_price = f"{offer['pair_price_rub']} ₽"
                 if offer["pair_price_unit"]:
@@ -619,6 +742,22 @@ class SalesEngine:
                 "или удобный интервал по Москве. Не проси внешний контакт "
                 "в том же сообщении."
             )
+        if action == "confirm_trial_price":
+            if offer["price_rub"] is None:
+                rules.append(
+                    "Слот пробного согласован, но обычная цена не настроена. "
+                    "Не выдумывай её и передай вопрос на ручную проверку."
+                )
+            else:
+                price = f"{offer['price_rub']} ₽"
+                if offer["price_unit"]:
+                    price += f" за {offer['price_unit']}"
+                rules.append(
+                    "Слот пробного уже прямо подтвердил клиент. Коротко сообщи, что "
+                    f"пробное бесплатное, а обычное занятие стоит {price}; затем "
+                    "попроси явно подтвердить, подходит ли цена. Не проси телефон или "
+                    "Telegram до согласия клиента с ценой."
+                )
         if action == "handle_price_objection":
             rules.append(
                 "Обработай возражение по цене спокойно: признай сомнение, предложи "
@@ -636,9 +775,15 @@ class SalesEngine:
             "Всегда отвечай клиенту на русском языке; словацкий — предмет занятий, "
             "а не язык общения. Не переключайся на словацкий, даже если клиент пишет "
             "по-словацки. В одном сообщении допускается не более "
-            "одного вопросительного предложения. Не совмещай вопрос о цели с просьбой "
-            "о контакте: сначала узнай цель, после ответа попроси один контакт из "
-            "настроенного offer и затем подтверди следующий шаг. Не проси контакт повторно."
+            "одного вопросительного предложения. Не проси телефон или Telegram, пока "
+            "клиент не подтвердил точный слот пробного и явно не согласился с ценой. "
+            "Не проси контакт повторно."
+        )
+        rules.append(
+            "Не копируй, не цитируй и не пересказывай формулировку последнего сообщения "
+            "клиента. Если клиент назвал цель, отреагируй коротко и доброжелательно "
+            "без повторения её своими словами, затем перейди к одному уместному "
+            "следующему шагу."
         )
         if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
             rules.append(
@@ -649,8 +794,10 @@ class SalesEngine:
         elif action == "request_external_contact":
             rules.append(
                 "Приоритетная последовательность: цель уже выяснена, поэтому сейчас "
-                "попроси только контакт из настроенного offer и скажи, как продолжите. "
-                "Не повторяй вопрос о цели и не обсуждай отсутствие ответа на цену."
+                f"попроси только контакт из настроенного offer: {listing.offer.contact_channel}. "
+                "Упомяни канал прямо по-русски, не ограничивайся общим словом "
+                "«контакт». Не повторяй вопрос о цели, не копируй username клиента "
+                "и не обсуждай отсутствие ответа на цену."
             )
         if followup:
             rules.append(
@@ -741,7 +888,10 @@ class SalesEngine:
             rules.append("Наличие пробного занятия не подтверждено: не обещай его.")
 
     @staticmethod
-    def _scheduling_rules(rules: list[str], state: SalesRuntimeContext, listing=None) -> None:
+    def _scheduling_rules(
+        rules: list[str], state: SalesRuntimeContext, listing=None,
+        trial_proposal: dict[str, str] | None = None,
+    ) -> None:
         if state.confirmed_trial_slot:
             rules.append(
                 f"Пробное уже подтверждено на {state.confirmed_trial_slot}. "
@@ -755,6 +905,21 @@ class SalesEngine:
             )
         elif state.availability_status == "none":
             rules.append("Расписание проверено, свободных окон нет. Не предлагай конкретный слот.")
+        elif trial_proposal:
+            rules.append(
+                "Для нового пробного предлагай только этот выбранный слот на следующий "
+                f"день: {trial_proposal['label']}. Это предложение, а не уже назначенная "
+                "встреча: спроси, подходит ли время, и дождись прямого подтверждения. "
+                "Не предлагай сегодня или более поздние дни, не добавляй длительность "
+                "и не перечисляй весь диапазон времени. В ответе сохрани точную дату "
+                "и время из trial_proposal; не пересказывай цель клиента."
+            )
+        elif listing and listing.trial_schedule:
+            rules.append(
+                "Не удалось выбрать неиспользованный слот на завтра из настроенного "
+                "расписания. Не предлагай дату позже завтрашней; уточни, какое время "
+                "завтра внутри разрешённого окна удобно клиенту."
+            )
         elif listing and listing.next_day_availability:
             rules.append(
                 f"Для записи на завтра подтверждено окно {listing.next_day_availability}. "
@@ -783,7 +948,7 @@ class SalesEngine:
             rules.append("Контакт уже запрашивали; не повторяй просьбу.")
         elif action in {
             "coordinate_time", "move_to_scheduling", "offer_trial",
-            "answer_trial_question",
+            "answer_trial_question", "confirm_trial_price",
         } or (action == "answer_price_question" and not state.client_goal):
             rules.append(
                 "Сейчас не запрашивай внешний контакт: сначала закончи один текущий "
@@ -904,5 +1069,45 @@ class SalesEngine:
             contact_requested=contact_requested,
             client_contact_received=contact_received,
             followup_attempted=followup_attempted,
+            stage=stage,
+        )
+
+    @classmethod
+    def _derive_booking_state(
+        cls, state: SalesRuntimeContext, listing: Listing, conversation, now: datetime | None,
+    ) -> SalesRuntimeContext:
+        """Advance booking and price consent only from explicit adjacent turns."""
+        history = cls._validate_history(conversation)
+        slot = state.confirmed_trial_slot
+        price_state = state.price_state
+        quoted_price = state.quoted_price_rub
+        approved_price = listing.offer.price_rub
+        for (seller_role, seller_text), (client_role, client_text) in zip(history, history[1:]):
+            if seller_role != "assistant" or client_role != "user":
+                continue
+            accepted_slot = _trial_slot_from_pair(seller_text, client_text, listing, now)
+            if accepted_slot:
+                slot = accepted_slot
+            asks_price_confirmation = bool(re.search(
+                r"(?:подходит|устраивает|подтверд\w*).{0,35}(?:цен|стоимост)|"
+                r"(?:цен|стоимост).{0,35}(?:подходит|устраивает|подтверд\w*)",
+                seller_text,
+                re.I,
+            ))
+            if asks_price_confirmation and _quoted_price_in_text(seller_text, approved_price):
+                quoted_price = approved_price
+                if _affirmative(client_text):
+                    price_state = "accepted"
+                elif price_state != "accepted":
+                    price_state = "quoted"
+        if slot and price_state == "accepted":
+            stage = "price_accepted"
+        else:
+            stage = state.stage
+        return replace(
+            state,
+            confirmed_trial_slot=slot,
+            quoted_price_rub=quoted_price,
+            price_state=price_state,
             stage=stage,
         )
