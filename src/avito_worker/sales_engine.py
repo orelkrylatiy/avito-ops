@@ -508,6 +508,7 @@ class SalesEngine:
             objective="one_soft_followup",
             message_type="follow_up",
             followup=True,
+            buyer_intent=intent,
         )
         return plan
 
@@ -524,6 +525,9 @@ class SalesEngine:
     ) -> SalesPlan:
         facts = dict(listing.facts) if isinstance(listing.facts, dict) else {}
         offer = _approved_offer(listing, state)
+        if buyer_intent == "price_question":
+            offer["pair_price_rub"] = listing.offer.pair_price_rub
+            offer["pair_price_unit"] = listing.offer.pair_price_unit
         context = {
             "sales_decision": {
                 "action": action,
@@ -586,17 +590,28 @@ class SalesEngine:
                     quoted += f" за {offer['price_unit']}"
                 price_rule = (
                     "На прямой вопрос сразу назови индивидуальную цену: "
-                    f"{quoted}. Не откладывай ответ до передачи контакта и не предлагай парный тариф "
-                    "в этом сообщении."
+                    f"{quoted}. Не откладывай ответ до передачи контакта."
                 )
                 if not state.client_goal:
-                    price_rule += " Задай ровно один короткий вопрос о цели занятий; контакт в этом сообщении не проси."
+                    if offer["trial_free"] is True:
+                        price_rule += (
+                            " Упомяни бесплатное пробное занятие и задай один короткий "
+                            "вопрос: проверить, можно ли провести его завтра. Не обещай "
+                            "свободное время."
+                        )
+                    else:
+                        price_rule += " Задай ровно один короткий вопрос о цели занятий; контакт в этом сообщении не проси."
                 elif (
                     offer["contact_policy"] == "ask_client"
                     and not state.contact_requested
                     and not state.client_contact_received
                 ):
                     price_rule += " Попроси один контакт из настроенного offer."
+            if offer["pair_price_rub"] is not None and not followup:
+                pair_price = f"{offer['pair_price_rub']} ₽"
+                if offer["pair_price_unit"]:
+                    pair_price += f" за {offer['pair_price_unit']}"
+                price_rule += f" Также коротко упомяни, что есть вариант заниматься в паре: {pair_price}."
             rules.append(price_rule + " Не сообщай контакт преподавателя, если клиент его не просил.")
         if action in {"coordinate_time", "move_to_scheduling", "offer_trial"}:
             rules.append(
@@ -643,8 +658,16 @@ class SalesEngine:
                 "что клиент не ответил на цену, не напоминай об игнорировании и не "
                 "упрекай; коротко вернись к последнему незакрытому шагу."
             )
+            if buyer_intent == "price_question" and listing.pair_price_followup_template:
+                rules.append(
+                    "Клиент спросил цену. Напомни о настроенном варианте занятий в паре, "
+                    "бесплатном пробном и предложи проверить возможность начать завтра; "
+                    "не утверждай, что время уже свободно. Следуй фактам offer и короткому "
+                    "разговорному шаблону персоны."
+                )
         rules.append(
-            "Пиши разговорно, тепло и по-человечески, без канцелярита. Уместно "
+            "Ответ должен состоять максимум из двух коротких предложений и одного вопроса. "
+            "Не добавляй третье предложение. Пиши разговорно, тепло и по-человечески, без канцелярита. Уместно "
             "добавляй смайлики или скобки в естественных местах, но не перегружай "
             "сообщение и не вставляй их механически."
         )

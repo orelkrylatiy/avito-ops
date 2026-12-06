@@ -53,7 +53,7 @@ class FollowupStoreTests(unittest.TestCase):
             self.assertEqual(store.followup_plans()[0]['status'], 'cancelled')
             store.close()
 
-    def test_price_answer_gets_one_followup_after_fifteen_minutes(self):
+    def test_price_answer_gets_one_followup_after_ten_minutes(self):
         from avito_worker.listing_config import Offer
 
         listing = Listing(
@@ -83,7 +83,7 @@ class FollowupStoreTests(unittest.TestCase):
             result = asyncio.run(run_once(Reader(answer), store, listings={'1': listing}))
             self.assertEqual(result['followup_plans_created'], 1)
             due = store.db.execute('SELECT scheduled_at_utc FROM followup_plans').fetchone()[0]
-            self.assertEqual(due, '2026-11-29T12:17:00+00:00')
+            self.assertEqual(due, '2026-11-29T12:12:00+00:00')
             store.close()
 
     def test_worker_cycle_never_plans_after_slovak_refusal_or_opt_out(self):

@@ -97,6 +97,10 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
             store = Store(Path(temp_dir) / "worker.sqlite3")
             try:
                 store.ingest([], bootstrap=True)
+                store.db.execute(
+                    "UPDATE meta SET value=? WHERE key='bootstrapped'",
+                    ((datetime.now(UTC) - timedelta(minutes=1)).isoformat(),),
+                )
                 listing = Listing(
                     id="slovak-listing", name="Slovak", language="ru",
                     humanizer_profile="default", enabled=True,
@@ -106,7 +110,7 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
                     chat_id="identity-question", title="Slovak", listing_id=listing.id,
                     messages=(Message(
                         "identity-inbound", "in", "Вы ИИ?",
-                        (datetime.now(UTC) + timedelta(seconds=2)).isoformat(),
+                        (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
                     ),),
                 )
                 handler, counts = make_chat_handler(

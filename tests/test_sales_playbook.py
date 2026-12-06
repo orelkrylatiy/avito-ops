@@ -262,8 +262,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         rules = "\n".join(request.business_rules)
         self.assertIn("На прямой вопрос сразу назови индивидуальную цену", rules)
         self.assertIn("1234 ₽", rules)
-        self.assertIn("вопрос о цели занятий", rules)
-        self.assertIn("контакт в этом сообщении не проси", rules)
+        self.assertIn("проверить, можно ли провести его завтра", rules)
+        self.assertIn("Сейчас не запрашивай внешний контакт", rules)
         self.assertNotIn("Не называй числовую цену в этом ответе в Avito", rules)
 
         objection = engine.plan_reply(
@@ -547,7 +547,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.objective, "one_soft_followup")
         self.assertIn("Общая стратегия продаж из приватной конфигурации", "\n".join(plan.business_rules))
 
-    def test_followup_after_price_does_not_call_out_nonresponse_or_offer_pair_price(self):
+    def test_price_reply_includes_pair_price_but_followup_stays_sales_focused(self):
         listing = self.listing(
             follow_up_enabled=True,
             offer=Offer(
@@ -568,7 +568,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             listing, [("user", question)], SalesRuntimeContext(),
         )
         self.assertEqual(direct_request.context["offer"]["price_rub"], 2000)
-        self.assertNotIn("pair_price_rub", direct_request.context["offer"])
+        self.assertEqual(direct_request.context["offer"]["pair_price_rub"], 1500)
         self.assertIn("2000 ₽ за час", "\n".join(direct_request.business_rules))
 
         price_followup = engine.plan_followup(
@@ -578,7 +578,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                 ("assistant", "Индивидуальные занятия стоят 2 000 ₽ за час."),
             ],
         )
-        self.assertNotIn("pair_price_rub", price_followup.context["offer"])
+        self.assertIn("pair_price_rub", price_followup.context["offer"])
         self.assertNotIn("не ответил на индивидуальную цену", "\n".join(price_followup.business_rules))
         self.assertIn("не напоминай об игнорировании", "\n".join(price_followup.business_rules))
 
@@ -592,7 +592,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             listing, SalesRuntimeContext(),
             [("user", question), ("assistant", "Уточню и вернусь с ответом.")],
         )
-        self.assertNotIn("pair_price_rub", unanswered_without_quote.context["offer"])
+        self.assertEqual(unanswered_without_quote.context["offer"]["pair_price_rub"], 1500)
 
     def test_short_price_delay_requires_exact_configured_amount(self):
         listing = self.listing(offer=Offer(price_rub=500, price_unit="занятие"))

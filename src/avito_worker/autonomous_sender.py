@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import UTC, datetime
 
 from .guards import HumanRequired, OperationBlocked, ReconRequired
 from .sender import _SEND_UI_SNAPSHOT_JS, normalize_send_ui_snapshot
@@ -57,6 +58,7 @@ _SOURCE_CHECK_JS = r"""(arg) => {
       direction: String(message.fromUid || '') === ownerId ? 'out'
         : users.some(user => String(user && user.id) === String(message.fromUid || '')) ? 'in' : '',
       text: text ? (text.innerText || text.textContent || '').trim() : '',
+      at: el.querySelector('time[datetime]')?.getAttribute('datetime') || '',
     } : null;
   });
   const composer = document.querySelector('[data-avito-worker-target="composer"]');
@@ -82,6 +84,7 @@ _SOURCE_CHECK_JS = r"""(arg) => {
         && messages[messages.length - 1]?.direction === arg.sourceDirection,
     outgoingMatches: matches.length,
     newMessageId: matches.length === 1 ? matches[0].id : '',
+    newMessageAt: matches.length === 1 ? matches[0].at : '',
     composerClear: !!composer && !norm(composerValue),
     sendVisible: !!send && send.getClientRects().length > 0,
   };
@@ -332,4 +335,14 @@ async def send_autonomous_message(
     )
     if not finalized:
         raise OperationBlocked("The message is visible but the outbox could not be finalized; do not retry.")
-    return {"status": "sent", "chat_id": chat.chat_id, "message_id": sent_message_id}
+    message_at = str(verified.get("newMessageAt") or "")
+    try:
+        parsed_at = datetime.fromisoformat(message_at.replace("Z", "+00:00"))
+        if parsed_at.tzinfo is None or parsed_at.utcoffset() is None:
+            raise ValueError("timezone missing")
+        message_at = parsed_at.astimezone(UTC).isoformat()
+    except (TypeError, ValueError):
+        # The visible stable outgoing ID is the primary send evidence. If Avito
+        # omits its timestamp, use the just-confirmed observation time.
+        message_at = datetime.now(UTC).isoformat()
+    return {"status": "sent", "chat_id": chat.chat_id, "message_id": sent_message_id, "sent_at": message_at}

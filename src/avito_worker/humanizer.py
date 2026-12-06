@@ -133,6 +133,11 @@ def _validate_russian_or_retry(
                 "русском языке. Словацкий — предмет занятий, а не язык общения. "
                 "Не используй словацкие или чешские фразы и не отвечай на языке клиента."
             )
+        request.business_rules.append(
+            "Предыдущий вариант нарушил формат. Новый ответ должен быть не длиннее двух "
+            "коротких предложений и содержать максимум один вопрос. Не ставь точку после "
+            "сокращений как отдельное предложение и не добавляй третью фразу."
+        )
     result = framework.generate(request)
     if not result.valid or not str(result).strip():
         raise ValueError(f"Humanizer returned an invalid {kind} retry")
@@ -234,6 +239,27 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
 def generate_followup(listing, conversation, provider, runtime_context=None):
     """Generate a review-only follow-up draft; never sends it to Avito."""
     from humanizer_framework import CommunicationFramework
+    from .autonomous_sender import validate_generated_body
+    from .sales_engine import SalesEngine
+    from humanizer_framework.typing_noise import configured_typo_probability, inject_russian_typo
+
+    engine = SalesEngine()
+    if (
+        listing.pair_price_followup_template
+        and listing.offer.pair_price_rub is not None
+        and listing.offer.pair_price_unit
+        and listing.offer.trial_available is True
+        and listing.offer.trial_free is True
+        and engine.is_price_answer_waiting_for_reply(listing, runtime_context, conversation)
+    ):
+        body = listing.pair_price_followup_template.format(
+            pair_price_rub=listing.offer.pair_price_rub,
+            pair_price_unit=listing.offer.pair_price_unit,
+        )
+        validate_generated_body(body, kind="followup", language="ru")
+        body = inject_russian_typo(body, probability=configured_typo_probability())
+        validate_generated_body(body, kind="followup", language="ru")
+        return body
 
     os.environ["HUMANIZER_MAX_HISTORY_MESSAGES"] = "50"
     os.environ["HUMANIZER_MAX_HISTORY_CHARS"] = "24000"

@@ -5,12 +5,14 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .autonomous_sender import send_autonomous_message
 from .guards import OperationBlocked, ReconRequired
+from .models import Message
 from .sales_engine import SalesEngine
 
 LOGGER = logging.getLogger("avito_worker.autonomous")
@@ -91,6 +93,8 @@ def make_chat_handler(
                         or message_at.tzinfo is None
                         or message_at.utcoffset() is None
                         or message_at <= bootstrapped_at
+                        or datetime.now(UTC) - message_at.astimezone(UTC) > timedelta(hours=6)
+                        or message_at.astimezone(UTC) > datetime.now(UTC) + timedelta(minutes=5)
                     ):
                         counts["skipped"] += 1
                         return
@@ -185,6 +189,22 @@ def make_chat_handler(
                 store.finish_followup_plan(chat.chat_id, source_id)
             if result.get("status") == "sent":
                 counts["replies_sent" if kind == "reply" else "followups_sent"] += 1
+                if kind == "reply":
+                    try:
+                        sent = Message(
+                            message_id=result["message_id"], direction="out", text=body,
+                            at=result.get("sent_at") or datetime.now(UTC).isoformat(),
+                        )
+                        sent_chat = replace(
+                            chat, messages=tuple((*chat.messages[-49:], sent)),
+                        )
+                        store.ingest([sent_chat])
+                        store.plan_observed_followups([sent_chat], listings)
+                    except Exception as followup_exc:
+                        LOGGER.warning(
+                            "post_send_followup_plan_retry error_type=%s",
+                            type(followup_exc).__name__,
+                        )
             else:
                 counts["skipped"] += 1
         except Exception as exc:

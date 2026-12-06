@@ -7,7 +7,7 @@ import os
 import sqlite3
 import stat
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .contacts import extract_contacts
@@ -600,7 +600,7 @@ class Store:
                     self.finish_followup_plan(chat.chat_id, outbound.message_id)
                 continue
             delay_minutes = (
-                15 if engine.is_price_answer_waiting_for_reply(listing, state, conversation)
+                10 if engine.is_price_answer_waiting_for_reply(listing, state, conversation)
                 else listing.follow_up_delay_minutes
             )
             if self.plan_followup(
@@ -1074,15 +1074,21 @@ class Store:
                         new_messages += 1
                         fresh_ids.add(msg.message_id)
                         if not bootstrap and msg.direction == "in":
-                            key = hashlib.sha256(
-                                f"avito:{chat.chat_id}:{msg.message_id}".encode("utf-8")
-                            ).hexdigest()
-                            self.db.execute(
-                                "INSERT OR IGNORE INTO telegram_notification_outbox"
-                                "(chat_id,source_message_id,idempotency_key,status,created_at_utc) "
-                                "VALUES (?,?,?,'pending',?)",
-                                (chat.chat_id, msg.message_id, key, now),
-                            )
+                            try:
+                                msg_at = datetime.fromisoformat(msg.at.replace("Z", "+00:00"))
+                                age = datetime.now(UTC) - msg_at.astimezone(UTC)
+                            except (TypeError, ValueError):
+                                age = None
+                            if age is not None and timedelta(0) <= age <= timedelta(hours=6):
+                                key = hashlib.sha256(
+                                    f"avito:{chat.chat_id}:{msg.message_id}".encode("utf-8")
+                                ).hexdigest()
+                                self.db.execute(
+                                    "INSERT OR IGNORE INTO telegram_notification_outbox"
+                                    "(chat_id,source_message_id,idempotency_key,status,created_at_utc) "
+                                    "VALUES (?,?,?,'pending',?)",
+                                    (chat.chat_id, msg.message_id, key, now),
+                                )
                             self.db.execute(
                                 "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
                                 (chat.chat_id,),

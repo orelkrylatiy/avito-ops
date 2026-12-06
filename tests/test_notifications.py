@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 from avito_worker.models import Chat, Message
@@ -26,6 +27,14 @@ class Response:
 
 class TelegramNotificationTests(unittest.TestCase):
     def setUp(self):
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                value = cls(2026, 12, 1, 10, 30, tzinfo=UTC)
+                return value if tz is None else value.astimezone(tz)
+
+        self.store_clock = patch("avito_worker.store.datetime", FrozenDateTime)
+        self.store_clock.start()
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / "state.sqlite3")
         self.old = Message("old", "out", "synthetic reply", "2026-12-01T10:00:00+00:00")
@@ -37,6 +46,7 @@ class TelegramNotificationTests(unittest.TestCase):
     def tearDown(self):
         self.store.close()
         self.tmp.cleanup()
+        self.store_clock.stop()
 
     def test_formatted_dialog_context_escapes_untrusted_html(self):
         lines = _dialog_context({
