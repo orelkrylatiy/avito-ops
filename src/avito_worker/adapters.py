@@ -116,6 +116,28 @@ def _is_chat_created_preview(text: object) -> bool:
     return bool(_EMPTY_CHAT_CREATED_TEXT.fullmatch(" ".join(text.split())))
 
 
+def _apply_verified_chat_created_preview(snapshot: dict[str, Any], preview_text: object) -> dict[str, Any]:
+    """Use the exact channel preview when Avito renders a blank system text node."""
+    if not _is_chat_created_preview(preview_text):
+        return snapshot
+    messages = snapshot.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return snapshot
+    if not all(
+        isinstance(message, dict)
+        and message.get("kind") == "platform_system"
+        and message.get("source_marker") == "platformMessage/text"
+        and not str(message.get("text") or "").strip()
+        for message in messages
+    ):
+        return snapshot
+    result = dict(snapshot)
+    result["platform_event"] = "empty_chat_created"
+    normalized_text = " ".join(str(preview_text).split())
+    result["messages"] = [dict(message, text=normalized_text) for message in messages]
+    return result
+
+
 def _valid_timestamp(value: str) -> bool:
     try:
         parsed = datetime.fromisoformat(value)
@@ -729,7 +751,7 @@ class LiveCDPReader:
         self._row_signatures: dict[str, str] = {}
         self.force_chat_ids: set[str] = set()
         self.force_chat_listing_ids: dict[str, str] = {}
-        self.force_chat_preview: dict[str, tuple[str, bool | None]] = {}
+        self.force_chat_preview: dict[str, tuple[str, bool | None, str]] = {}
         self.scan_all_routes = False
         self._baseline_established = False
 
@@ -977,6 +999,7 @@ class LiveCDPReader:
                     self.force_chat_preview[row["id"]] = (
                         str(row.get("date") or ""),
                         None if read_state not in {"true", "false"} else read_state == "false",
+                        str(row.get("preview") or ""),
                     )
                     continue
                 if (row["id"] in self.force_chat_ids or chat_created_preview) and row.get("read") != "false":
@@ -1115,10 +1138,12 @@ class LiveCDPReader:
                     raise ReconRequired(
                         "The forced conversation header does not match its verified listing route."
                     )
+                preview = self.force_chat_preview.get(chat_id)
+                if preview is not None:
+                    snapshot = _apply_verified_chat_created_preview(snapshot, preview[2])
                 chat = normalize_live_thread(snapshot)
                 if chat.chat_id != chat_id or chat.listing_id != listing.id:
                     raise ReconRequired("The forced conversation identity changed during its read.")
-                preview = self.force_chat_preview.get(chat_id)
                 if preview is not None:
                     chat = replace(
                         chat, preview_at=preview[0], preview_read_state=preview[1],
