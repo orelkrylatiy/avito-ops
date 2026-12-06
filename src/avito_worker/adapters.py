@@ -729,6 +729,7 @@ class LiveCDPReader:
         self._row_signatures: dict[str, str] = {}
         self.force_chat_ids: set[str] = set()
         self.force_chat_listing_ids: dict[str, str] = {}
+        self.force_chat_preview: dict[str, tuple[str, bool | None]] = {}
         self.scan_all_routes = False
         self._baseline_established = False
 
@@ -972,6 +973,11 @@ class LiveCDPReader:
                     # its stable channel ID and verify the full thread there.
                     self.force_chat_ids.add(row["id"])
                     self.force_chat_listing_ids[row["id"]] = listing.id
+                    read_state = row.get("read")
+                    self.force_chat_preview[row["id"]] = (
+                        str(row.get("date") or ""),
+                        None if read_state not in {"true", "false"} else read_state == "false",
+                    )
                     continue
                 if (row["id"] in self.force_chat_ids or chat_created_preview) and row.get("read") != "false":
                     changed_signals += 1
@@ -1108,6 +1114,11 @@ class LiveCDPReader:
                 chat = normalize_live_thread(snapshot)
                 if chat.chat_id != chat_id or chat.listing_id != listing.id:
                     raise ReconRequired("The forced conversation identity changed during its read.")
+                preview = self.force_chat_preview.get(chat_id)
+                if preview is not None:
+                    chat = replace(
+                        chat, preview_at=preview[0], preview_read_state=preview[1],
+                    )
                 results[chat_id] = chat
                 if self.chat_handler is not None:
                     await self.chat_handler(target_page, chat, listing)
