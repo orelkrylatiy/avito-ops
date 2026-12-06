@@ -263,7 +263,10 @@ def _fresh_empty_chat_welcome(chat, listing) -> bool:
         age = datetime.now(zone) - observed.astimezone(zone)
     except (TypeError, ValueError, KeyError):
         return False
-    return timedelta(0) <= age <= timedelta(hours=6)
+    # Avito's empty-chat system preview can remain actionable across the
+    # user's scheduled offline window. Keep this limited to exact, verified
+    # empty-chat events; ordinary inbound auto-replies still use a six-hour cap.
+    return timedelta(0) <= age <= timedelta(hours=24)
 
 
 def _load_humanizer_environment() -> None:

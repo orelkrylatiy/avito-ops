@@ -82,7 +82,7 @@ class ChatCreatedWelcomeFreshnessTests(unittest.TestCase):
                  platform_event="empty_chat_created", preview_at=chat.preview_at,
                  preview_read_state=None), listing,
         ))
-        stale = (datetime.now(ZoneInfo("Europe/Moscow")) - timedelta(hours=8))
+        stale = (datetime.now(ZoneInfo("Europe/Moscow")) - timedelta(hours=25))
         self.assertFalse(_fresh_empty_chat_welcome(
             Chat("new-chat", "Slovak", (), listing_id=listing.id,
                  platform_event="empty_chat_created",
