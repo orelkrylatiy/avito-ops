@@ -240,3 +240,50 @@ class FollowupStoreTests(unittest.TestCase):
             self.assertFalse(store.plan_followup(**args))
             self.assertEqual(store.followup_plans()[0]['status'], 'cancelled')
             store.close()
+
+    def test_unknown_followup_rearms_only_after_complete_absent_thread(self):
+        now = datetime.now(UTC).replace(microsecond=0)
+        inbound = Message('in-price', 'in', 'Сколько стоит?', (now - timedelta(minutes=20)).isoformat())
+        outbound = Message('out-price', 'out', '2000 ₽ за час.', (now - timedelta(minutes=18)).isoformat())
+        baseline = Chat('chat', 'student', (inbound,), listing_id='1')
+        replied = Chat('chat', 'student', (inbound, outbound), listing_id='1')
+        live = Chat('chat', 'student', (inbound, outbound), listing_id='1', history_complete=True)
+        listing = Listing(
+            '1', 'Slovak', 'ru', 'tutor', True, 'Europe/Moscow',
+            follow_up_enabled=True, follow_up_delay_minutes=10,
+            quiet_hours_enabled=False,
+        )
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            store.ingest([baseline], bootstrap=True)
+            store.ingest([replied])
+            self.assertTrue(store.plan_followup(
+                chat_id='chat', listing=listing, outbound_message_id='out-price',
+                history_complete=True, latest_message_id='out-price', eligible=True,
+            ))
+            item = store.reserve_autonomous_send(
+                chat_id='chat', source_message_id='out-price', kind='followup',
+                body='Кстати, можно бесплатно попробовать )',
+            )
+            self.assertTrue(store.begin_autonomous_send(int(item['id'])))
+            self.assertTrue(store.finish_autonomous_send(int(item['id']), confirmed=False))
+            store.finish_followup_plan('chat', 'out-price')
+            store.db.execute(
+                'UPDATE autonomous_outbox SET attempted_at_utc=? WHERE id=?',
+                ((now - timedelta(minutes=3)).isoformat(), item['id']),
+            )
+            candidates = store.unknown_followup_candidates(now=now, listings={'1': listing})
+            self.assertEqual([x['chat_id'] for x in candidates], ['chat'])
+            self.assertEqual(
+                store.reconcile_unknown_followup(live, now=now), 'rearmed_not_visible'
+            )
+            self.assertEqual(
+                store.autonomous_send_item(
+                    chat_id='chat', source_message_id='out-price', kind='followup',
+                )['status'], 'pending',
+            )
+            self.assertEqual(store.followup_plans()[0]['status'], 'pending')
+            self.assertIsNone(store.db.execute(
+                'SELECT 1 FROM conversation_followup_attempts WHERE chat_id=?', ('chat',)
+            ).fetchone())
+            store.close()

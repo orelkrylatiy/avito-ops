@@ -78,6 +78,10 @@ def make_chat_handler(
             # retries safe after provider failures and prevents a second send.
             latest = chat.messages[-1] if chat.messages else None
             store.ingest([chat])
+            if latest is not None and latest.direction == "out":
+                reconciliation = store.reconcile_unknown_followup(chat)
+                if reconciliation in {"sent", "rearmed_not_visible"}:
+                    LOGGER.info("unknown_followup_reconciled outcome=%s", reconciliation)
             store.plan_observed_followups([chat], listings)
             latest = chat.messages[-1]
             if latest.direction == "in" and not process_existing_unanswered:

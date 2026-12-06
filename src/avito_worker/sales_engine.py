@@ -570,7 +570,7 @@ class SalesEngine:
                 "вопрос о цели, цене, времени или контакт."
             )
         else:
-            self._scheduling_rules(rules, state)
+            self._scheduling_rules(rules, state, listing)
             self._contact_rules(rules, offer, state, action=action)
         if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
             rules.append(
@@ -741,7 +741,7 @@ class SalesEngine:
             rules.append("Наличие пробного занятия не подтверждено: не обещай его.")
 
     @staticmethod
-    def _scheduling_rules(rules: list[str], state: SalesRuntimeContext) -> None:
+    def _scheduling_rules(rules: list[str], state: SalesRuntimeContext, listing=None) -> None:
         if state.confirmed_trial_slot:
             rules.append(
                 f"Пробное уже подтверждено на {state.confirmed_trial_slot}. "
@@ -755,6 +755,13 @@ class SalesEngine:
             )
         elif state.availability_status == "none":
             rules.append("Расписание проверено, свободных окон нет. Не предлагай конкретный слот.")
+        elif listing and listing.next_day_availability:
+            rules.append(
+                f"Для записи на завтра подтверждено окно {listing.next_day_availability}. "
+                "Если клиент спрашивает, можно ли провести занятие завтра, отвечай утвердительно, "
+                "предложи выбрать время внутри этого окна и подтверди только выбранное время внутри окна. "
+                "Не предлагай время вне окна. Например: «Да, можем) Завтра могу с 14:00 до 19:00 по Москве. Какое время тебе удобнее?»"
+            )
         else:
             rules.append(
                 "Расписание не проверено. Не называй конкретные свободные часы и не подтверждай запись; "

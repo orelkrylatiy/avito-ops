@@ -674,6 +674,120 @@ class Store:
                 break
         return result
 
+    def unknown_followup_candidates(
+        self, *, now: datetime, listings: dict,
+        settle_seconds: int = 120, max_age_seconds: int = 21600,
+    ) -> list[dict[str, object]]:
+        """Select old unknown attempts for exact-thread reconciliation only."""
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        if type(settle_seconds) is not int or settle_seconds < 0:
+            raise ValueError("settle_seconds must be non-negative")
+        if type(max_age_seconds) is not int or max_age_seconds <= settle_seconds:
+            raise ValueError("max_age_seconds must exceed settle_seconds")
+        now_utc = now.astimezone(UTC)
+        rows = self.db.execute(
+            "SELECT o.chat_id,o.source_message_id,c.listing_id,o.attempted_at_utc "
+            "FROM autonomous_outbox o JOIN chats c ON c.chat_id=o.chat_id "
+            "JOIN conversation_followup_attempts a ON a.chat_id=o.chat_id "
+            "JOIN followup_plans p ON p.chat_id=o.chat_id AND p.outbound_message_id=o.source_message_id "
+            "WHERE o.kind='followup' AND o.status='unknown' AND o.sent_message_id IS NULL "
+            "AND a.status='unknown' AND p.status='cancelled' "
+            "AND c.last_observed_message_id=o.source_message_id "
+            "ORDER BY o.attempted_at_utc,o.chat_id LIMIT 100"
+        ).fetchall()
+        result = []
+        for chat_id, source_id, listing_id, attempted_at in rows:
+            listing = listings.get(listing_id)
+            if listing is None or listing.id != listing_id or not listing.enabled or not listing.follow_up_enabled:
+                continue
+            try:
+                attempted = datetime.fromisoformat(attempted_at)
+                if attempted.tzinfo is None or attempted.utcoffset() is None:
+                    continue
+                age = (now_utc - attempted.astimezone(UTC)).total_seconds()
+            except (TypeError, ValueError):
+                continue
+            if settle_seconds <= age <= max_age_seconds:
+                result.append({
+                    "chat_id": chat_id, "outbound_message_id": source_id,
+                    "listing_id": listing_id, "requires_fresh_verification": True,
+                })
+        return result
+
+    def reconcile_unknown_followup(self, chat: Chat, *, now: datetime | None = None) -> str:
+        """Resolve an unknown one-click follow-up from a complete live thread.
+
+        A visible exact body reconciles to sent. If the full verified history
+        proves the body is absent and the price reply remains the latest message,
+        re-arm that same durable item for one safe attempt.
+        """
+        if chat.history_complete is not True or not chat.messages:
+            return "incomplete_history"
+        now = now or datetime.now(UTC)
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        latest = chat.messages[-1]
+        row = self.db.execute(
+            "SELECT o.id,o.source_message_id,o.body,o.attempted_at_utc,o.status "
+            "FROM autonomous_outbox o JOIN conversation_followup_attempts a "
+            "ON a.chat_id=o.chat_id WHERE o.chat_id=? AND o.kind='followup' "
+            "AND o.status='unknown' AND o.sent_message_id IS NULL AND a.status='unknown'",
+            (chat.chat_id,),
+        ).fetchone()
+        if not row:
+            return "no_unknown_attempt"
+        item_id, source_id, body, attempted_at, _status = row
+        try:
+            attempted = datetime.fromisoformat(attempted_at)
+            if attempted.tzinfo is None or attempted.utcoffset() is None:
+                return "invalid_attempt_time"
+            age = (now.astimezone(UTC) - attempted.astimezone(UTC)).total_seconds()
+        except (TypeError, ValueError):
+            return "invalid_attempt_time"
+        if age < 120 or age > 21600:
+            return "attempt_outside_reconciliation_window"
+        body_key = " ".join(str(body).split())
+        visible = [
+            message for message in chat.messages
+            if message.direction == "out" and " ".join(message.text.split()) == body_key
+        ]
+        if len(visible) > 1:
+            return "multiple_visible_matches"
+        if len(visible) == 1:
+            return "sent" if self.reconcile_unknown_autonomous_send(
+                int(item_id), sent_message_id=visible[0].message_id,
+            ) else "reconcile_race"
+        if latest.direction != "out" or latest.message_id != source_id:
+            return "newer_message_prevents_retry"
+        with self.db:
+            current = self.db.execute(
+                "SELECT status FROM autonomous_outbox WHERE id=?",
+                (item_id,),
+            ).fetchone()
+            attempt = self.db.execute(
+                "SELECT status FROM conversation_followup_attempts WHERE chat_id=? AND source_message_id=?",
+                (chat.chat_id, source_id),
+            ).fetchone()
+            if not current or current[0] != "unknown" or not attempt or attempt[0] != "unknown":
+                return "reconcile_race"
+            self.db.execute(
+                "UPDATE autonomous_outbox SET status='pending',attempted_at_utc=NULL,"
+                "confirmed_at_utc=NULL,sent_message_id=NULL WHERE id=? AND status='unknown'",
+                (item_id,),
+            )
+            self.db.execute(
+                "DELETE FROM conversation_followup_attempts WHERE chat_id=? "
+                "AND source_message_id=? AND status='unknown'",
+                (chat.chat_id, source_id),
+            )
+            self.db.execute(
+                "UPDATE followup_plans SET status='pending',scheduled_at_utc=? "
+                "WHERE chat_id=? AND outbound_message_id=? AND status='cancelled'",
+                (now.astimezone(UTC).isoformat(), chat.chat_id, source_id),
+            )
+        return "rearmed_not_visible"
+
     def followup_draft(self, chat_id: str, outbound_message_id: str) -> dict[str, object] | None:
         """Return an explicitly requested active review draft, never an approved send."""
         row = self.db.execute(

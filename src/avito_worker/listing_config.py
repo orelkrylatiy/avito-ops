@@ -62,6 +62,7 @@ class Listing:
     persona_id: str = ""
     persona_instructions: str = ""
     chat_created_welcome: str | None = None
+    next_day_availability: str | None = None
 
 
 def _optional_text(value, field_name: str) -> str | None:
@@ -240,6 +241,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         "facts", "offer", "business_rules", "persona_instructions", "voice",
         "voice_examples", "automation", "pair_price_followup_template",
         "chat_created_welcome",
+        "next_day_availability",
     }
     if (
         not isinstance(raw, dict)
@@ -284,6 +286,19 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         not isinstance(chat_created_welcome, str) or not chat_created_welcome.strip()
     ):
         raise ValueError(f"invalid chat-created welcome: {expected_id}")
+    next_day_availability = raw.get("next_day_availability")
+    if next_day_availability is not None and (
+        not isinstance(next_day_availability, str)
+        or not re.fullmatch(r"\d{2}:\d{2}-\d{2}:\d{2} Europe/Moscow", next_day_availability)
+    ):
+        raise ValueError(f"invalid next-day availability: {expected_id}")
+    if next_day_availability is not None:
+        try:
+            start_text, end_text = next_day_availability.removesuffix(" Europe/Moscow").split("-")
+            if time.fromisoformat(start_text) >= time.fromisoformat(end_text):
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError(f"invalid next-day availability: {expected_id}") from exc
     follow_enabled, follow_delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
         _parse_automation(raw.get("automation", {}))
     )
@@ -314,6 +329,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         persona_id=expected_id,
         persona_instructions=instructions.strip(),
         chat_created_welcome=chat_created_welcome.strip() if chat_created_welcome else None,
+        next_day_availability=next_day_availability,
     )
 
 

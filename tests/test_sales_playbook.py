@@ -439,6 +439,15 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.context["conversation_state"]["available_slots"], [])
         self.assertIn("свободных окон нет", "\n".join(plan.business_rules))
 
+    def test_configured_next_day_window_is_offered_when_client_asks_to_book(self):
+        plan = SalesEngine().plan_reply(
+            self.listing(next_day_availability="14:00-19:00 Europe/Moscow"),
+            SalesRuntimeContext(stage="scheduling"),
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertIn("завтра подтверждено окно 14:00-19:00 Europe/Moscow", rules)
+        self.assertIn("Не предлагай время вне окна", rules)
+
     def test_invalid_runtime_state_is_rejected(self):
         for kwargs, error in (
             ({"available_slots": ("завтра 18:00",)}, "availability status and slots"),

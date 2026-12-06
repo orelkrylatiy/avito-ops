@@ -289,10 +289,14 @@ async def execute(args: argparse.Namespace) -> None:
                 due_followups = store.due_followup_candidates(
                     now=datetime.now(UTC), listings=listings
                 )
-                reader.force_chat_ids = {str(item["chat_id"]) for item in due_followups}
+                unknown_followups = store.unknown_followup_candidates(
+                    now=datetime.now(UTC), listings=listings
+                )
+                forced_followups = [*due_followups, *unknown_followups]
+                reader.force_chat_ids = {str(item["chat_id"]) for item in forced_followups}
                 reader.force_chat_listing_ids = {
                     str(item["chat_id"]): str(item["listing_id"])
-                    for item in due_followups
+                    for item in forced_followups
                 }
                 # Telegram commands and acknowledgements must keep working even
                 # when no Avito conversation currently matches an enabled route.

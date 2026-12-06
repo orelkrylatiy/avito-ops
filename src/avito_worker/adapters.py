@@ -364,6 +364,7 @@ def normalize_live_thread(snapshot: dict[str, Any]) -> Chat:
             listing_id=listing_id,
             peer_name=peer_name,
             platform_event="empty_chat_created",
+            history_complete=True,
         )
     if not messages:
         raise ReconRequired("The selected conversation has no supported text messages.")
@@ -446,6 +447,7 @@ def normalize_live_thread(snapshot: dict[str, Any]) -> Chat:
         return Chat(
             chat_id=chat_id, title=title, listing_id=listing_id, peer_name=peer_name,
             messages=tuple(converted),
+            history_complete=True,
         )
     except ValueError as exc:
         raise ReconRequired("The selected conversation contains ambiguous message identities.") from exc
