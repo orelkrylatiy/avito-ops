@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from avito_worker.models import Chat, Message
-from avito_worker.notifications import send_pending_telegram_notifications
+from avito_worker.notifications import _dialog_context, send_pending_telegram_notifications
 from avito_worker.store import Store
 
 
@@ -38,6 +38,18 @@ class TelegramNotificationTests(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
+    def test_formatted_dialog_context_escapes_untrusted_html(self):
+        lines = _dialog_context({
+            "chat_id": "channel",
+            "peer_name": "<b>buyer</b>",
+            "listing_title": "A & B",
+            "notification_number": 2,
+        }, "https://www.avito.ru/profile/messenger/channel/channel?x=1&y=2")
+        text = "\n".join(lines)
+        self.assertIn("&lt;b&gt;buyer&lt;/b&gt;", text)
+        self.assertIn("A &amp; B", text)
+        self.assertIn("?x=1&amp;y=2", text)
+
     def test_bootstrap_excluded_new_message_is_delivered_once_without_message_text(self):
         self.store.ingest([self.chat], bootstrap=True)
         self.assertEqual(self.store.pending_telegram_notifications(), [])
@@ -67,6 +79,9 @@ class TelegramNotificationTests(unittest.TestCase):
         self.assertIn("подписка", ack["text"].lower())
         sent = json.loads(captured[2][0].data)
         self.assertNotIn("PRIVATE BUYER TEXT", sent["text"])
+        self.assertEqual(sent["parse_mode"], "HTML")
+        self.assertIn("<b>📩 Новое сообщение на Avito.</b>", sent["text"])
+        self.assertIn("<b>Диалог:</b>", sent["text"])
         self.assertIn("Synthetic buyer", sent["text"])
         self.assertIn("synthetic listing", sent["text"])
         self.assertIn("Первое входящее сообщение", sent["text"])
@@ -193,7 +208,11 @@ class TelegramNotificationTests(unittest.TestCase):
         self.assertEqual(result["sent"], 2)
         self.assertEqual(len(sent), 2)
         self.assertIn("В Avito отправлен автоответ (Ответ)", sent[1])
-        self.assertIn("Текст отправленного сообщения:\nСинтетический ответ от первого лица.", sent[1])
+        self.assertIn(
+            "<b>Текст отправленного сообщения:</b>\nСинтетический ответ от первого лица.",
+            sent[1],
+        )
+        self.assertIn("<b>✅ В Avito отправлен автоответ (Ответ)</b>", sent[1])
         self.assertIn("Synthetic buyer", sent[1])
         self.assertIn("synthetic listing", sent[1])
         again = send_pending_telegram_notifications(

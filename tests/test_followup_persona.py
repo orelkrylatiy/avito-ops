@@ -18,7 +18,7 @@ class FollowupPersonaTests(unittest.TestCase):
             "1", "Slovak", "ru", "slovak-tutor", True, "Europe/Bratislava",
         )
         outputs = iter(("Aký je váš cieľ pri učení slovenčiny?",
-                        "Пожалуйста, расскажите, что именно хотите изучать."))
+                        "Здравствуйте! Пожалуйста, расскажите, что именно хотите изучать."))
         prompts = []
 
         class Result(str):
@@ -39,7 +39,7 @@ class FollowupPersonaTests(unittest.TestCase):
                 provider=object(),
             )
 
-        self.assertEqual(result, "Пожалуйста, расскажите, что именно хотите изучать.")
+        self.assertEqual(result, "Здравствуйте! Пожалуйста, расскажите, что именно хотите изучать.")
         self.assertEqual(len(prompts), 2)
         self.assertTrue(any("Предыдущий вариант не прошёл проверку языка" in rule for rule in prompts[1]))
 
@@ -160,7 +160,7 @@ class FollowupPersonaTests(unittest.TestCase):
             "facts": {"teacher": "Anna", "subject": "Slovak"},
             "business_rules": ["Не обещать свободное время"],
             "voice_examples": ["Dobrý deň, ako vám môžem pomôcť?"],
-            "automation": {"follow_up": {"enabled": True, "delay_minutes": 10,
+            "automation": {"follow_up": {"enabled": True, "delay_minutes": 1440,
                 "quiet_hours": {"enabled": True, "start": "21:00", "end": "10:00", "timezone": "Europe/Moscow"}}},
         }]}
         with tempfile.TemporaryDirectory() as tmp:

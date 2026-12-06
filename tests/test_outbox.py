@@ -16,7 +16,7 @@ class FollowupOutboxTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / 'state.sqlite3'
         self.store = Store(self.path)
-        self.listing = Listing('listing', 'Example', 'ru', 'teacher', True, 'Europe/Moscow', follow_up_enabled=True)
+        self.listing = Listing('listing', 'Example', 'ru', 'teacher', True, 'Europe/Moscow', follow_up_enabled=True, follow_up_delay_minutes=10)
         self.chat = Chat('chat', 'synthetic', (Message('in', 'in', 'Hello', '2026-11-29T12:00:00Z'), Message('out', 'out', 'Hi', '2026-11-29T12:03:00Z')), listing_id='listing')
         self.store.ingest([self.chat], bootstrap=True)
         self.store.plan_followup(chat_id='chat', listing=self.listing, outbound_message_id='out', history_complete=True, latest_message_id='out', eligible=True)
@@ -63,6 +63,32 @@ class FollowupOutboxTests(unittest.TestCase):
         self.assertEqual(self.store.test_send_attempt(second)['status'], 'sent')
         columns = {row[1] for row in self.store.db.execute('PRAGMA table_info(test_send_attempts)')}
         self.assertNotIn('body', columns)
+
+    def test_chat_created_welcome_has_single_attempt_without_fake_message_id(self):
+        chat = Chat(
+            "new-chat", "synthetic", (), listing_id="listing",
+            platform_event="empty_chat_created",
+        )
+        self.store.ingest([chat])
+        item = self.store.reserve_chat_welcome(
+            chat_id="new-chat", listing_id="listing", body="Synthetic welcome? )",
+        )
+        again = self.store.reserve_chat_welcome(
+            chat_id="new-chat", listing_id="listing", body="Synthetic welcome? )",
+        )
+        self.assertEqual(item["id"], again["id"])
+        self.assertTrue(self.store.begin_chat_welcome(int(item["id"])))
+        self.assertTrue(self.store.finish_chat_welcome(
+            int(item["id"]), confirmed=True, sent_message_id="stable-visible-outbound",
+        ))
+        with self.assertRaises(RuntimeError):
+            self.store.reserve_chat_welcome(
+                chat_id="new-chat", listing_id="listing", body="Changed welcome",
+            )
+        columns = {row[1] for row in self.store.db.execute(
+            "PRAGMA table_info(chat_welcome_outbox)"
+        )}
+        self.assertNotIn("source_message_id", columns)
 
     def test_new_inbound_blocks_approved_attempt(self):
         item = self.outbox.stage('chat', 'out')

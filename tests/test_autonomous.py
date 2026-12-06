@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 from avito_worker.autonomous import make_chat_handler, requires_manual_review
 from avito_worker.autonomous_sender import validate_generated_body
@@ -49,6 +50,45 @@ class GeneratedMessageGuardTests(unittest.TestCase):
             kind="followup",
         )
         validate_generated_body("Стоимость занятия — 987 ₽.", kind="reply")
+
+    def test_reply_guard_limits_output_to_two_sentences(self):
+        with self.assertRaisesRegex(OperationBlocked, "two sentences"):
+            validate_generated_body("Первое. Второе. Третье.", kind="reply")
+
+
+class ChatCreatedWelcomeFreshnessTests(unittest.TestCase):
+    def test_recent_platform_event_stays_eligible_after_inspection_marks_read(self):
+        from avito_worker.autonomous import _fresh_empty_chat_welcome
+
+        listing = Listing(
+            id="slovak-listing", name="Slovak", language="ru",
+            humanizer_profile="default", enabled=True, timezone="Europe/Moscow",
+        )
+        preview = (datetime.now(ZoneInfo("Europe/Moscow")) - timedelta(hours=2))
+        chat = Chat(
+            "new-chat", "Slovak", (), listing_id=listing.id,
+            platform_event="empty_chat_created",
+            preview_at=preview.replace(tzinfo=None).isoformat(),
+            preview_read_state=False,
+        )
+        self.assertTrue(_fresh_empty_chat_welcome(chat, listing))
+        self.assertTrue(_fresh_empty_chat_welcome(
+            Chat("new-chat", "Slovak", (), listing_id=listing.id,
+                 platform_event="empty_chat_created", preview_at=chat.preview_at,
+                 preview_read_state=True), listing,
+        ))
+        self.assertFalse(_fresh_empty_chat_welcome(
+            Chat("new-chat", "Slovak", (), listing_id=listing.id,
+                 platform_event="empty_chat_created", preview_at=chat.preview_at,
+                 preview_read_state=None), listing,
+        ))
+        stale = (datetime.now(ZoneInfo("Europe/Moscow")) - timedelta(hours=8))
+        self.assertFalse(_fresh_empty_chat_welcome(
+            Chat("new-chat", "Slovak", (), listing_id=listing.id,
+                 platform_event="empty_chat_created",
+                 preview_at=stale.replace(tzinfo=None).isoformat(),
+                 preview_read_state=False), listing,
+        ))
 
 
 class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):

@@ -53,6 +53,30 @@ class OfferConfigTests(unittest.TestCase):
         self.assertEqual(listing.voice_prefer, ("Прямой ответ",))
         self.assertEqual(listing.voice_avoid, ("Канцелярит",))
 
+    def test_client_contact_request_and_teacher_contact_share_are_separate(self):
+        listing = self.load_one(offer={
+            "contact": {
+                "policy": "ask_client",
+                "channel": "номер телефона или Telegram username",
+                "share_on_request": {"channel": "Telegram", "handle": "@example"},
+            },
+        })
+        self.assertEqual(listing.offer.contact_channel, "номер телефона или Telegram username")
+        self.assertEqual(listing.offer.share_on_request_channel, "Telegram")
+        self.assertEqual(listing.offer.share_on_request_handle, "@example")
+
+    def test_pair_offer_is_typed_and_requires_price_and_unit_together(self):
+        listing = self.load_one(offer={
+            "price_rub": 2000,
+            "price_unit": "час",
+            "pair_price_rub": 1500,
+            "pair_price_unit": "час",
+        })
+        self.assertEqual(listing.offer.pair_price_rub, 1500)
+        self.assertEqual(listing.offer.pair_price_unit, "час")
+        with self.assertRaisesRegex(ValueError, "configured together"):
+            self.load_one(offer={"price_rub": 2000, "pair_price_rub": 1500})
+
     def test_legacy_config_keeps_safe_defaults(self):
         listing = self.load_one()
         self.assertEqual(listing.offer, Offer())

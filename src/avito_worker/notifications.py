@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 import json
 import logging
 import os
@@ -149,17 +150,17 @@ def _dialog_context(item: dict[str, object], chat_url: str) -> list[str]:
     listing_title = _display_line(item.get("listing_title"))
     lines = []
     if peer_name:
-        lines.append(f"Диалог: {peer_name}")
+        lines.append(f"<b>Диалог:</b> {escape(peer_name)}")
     else:
-        lines.append(f"Диалог ID: {item['chat_id']}")
+        lines.append(f"<b>Диалог ID:</b> {escape(str(item['chat_id']))}")
     if listing_title:
-        lines.append(f"Объявление: {listing_title}")
+        lines.append(f"<b>Объявление:</b> {escape(listing_title)}")
     number = item.get("notification_number")
     if isinstance(number, int) and number > 1:
-        lines.append(f"Повторное входящее сообщение в этом диалоге (уведомление №{number}).")
+        lines.append(f"🔁 Повторное входящее сообщение в этом диалоге (уведомление №{number}).")
     elif isinstance(number, int):
-        lines.append("Первое входящее сообщение в этом диалоге.")
-    lines.append("Открыть чат: " + chat_url)
+        lines.append("📨 Первое входящее сообщение в этом диалоге.")
+    lines.append(f'<a href="{escape(chat_url, quote=True)}">Открыть чат</a>')
     return lines
 
 
@@ -185,14 +186,15 @@ def send_pending_telegram_notifications(store, *, token: str | None = None,
             try:
                 review_reason = item.get("manual_review_reason")
                 heading = (
-                    "Нужна ручная проверка: вопрос касается личности собеседника. "
+                    "<b>⚠️ Нужна ручная проверка.</b> Вопрос касается личности собеседника. "
                     "Автоматический ответ не отправлялся."
-                    if review_reason else "Новое сообщение на Avito."
+                    if review_reason else "<b>📩 Новое сообщение на Avito.</b>"
                 )
                 message = "\n".join([heading, *_dialog_context(item, chat_url)])
                 _api_call(token, "sendMessage", {
                     "chat_id": recipient,
                     "text": message,
+                    "parse_mode": "HTML",
                     "disable_web_page_preview": True,
                 }, opener=opener)
             except Exception as exc:  # no retry: Telegram may have accepted the send
@@ -211,17 +213,24 @@ def send_pending_telegram_notifications(store, *, token: str | None = None,
             if not store.begin_telegram_reply_delivery(reply_id, recipient):
                 continue
             try:
-                kind_label = "Ответ" if item["kind"] == "reply" else "Follow-up"
+                is_followup = item["kind"] != "reply"
+                kind_label = "Follow-up" if is_followup else "Ответ"
+                heading = (
+                    f"<b>⏰ В Avito отправлен автоответ ({kind_label})</b>"
+                    if is_followup
+                    else f"<b>✅ В Avito отправлен автоответ ({kind_label})</b>"
+                )
                 context = [
-                    f"В Avito отправлен автоответ ({kind_label}).",
+                    f"{heading} ({kind_label}).",
                     *_dialog_context(item, chat_url)[:-1],
-                    "Текст отправленного сообщения:",
-                    str(item["body"]),
-                    "Открыть чат: " + chat_url,
+                    "<b>Текст отправленного сообщения:</b>",
+                    escape(str(item["body"])),
+                    f'<a href="{escape(chat_url, quote=True)}">Открыть чат</a>',
                 ]
                 _api_call(token, "sendMessage", {
                     "chat_id": recipient,
                     "text": "\n".join(context),
+                    "parse_mode": "HTML",
                     "disable_web_page_preview": True,
                 }, opener=opener)
             except Exception as exc:
@@ -245,13 +254,14 @@ def send_pending_telegram_notifications(store, *, token: str | None = None,
                     else "Номер телефона"
                 )
                 context = [
-                    f"Отдельно прислали контакт в Avito: {contact_label}.",
-                    f"Контакт: {item['contact_value']}",
+                    f"<b>🔗 Отдельно прислали контакт в Avito ({escape(contact_label)}).</b>",
+                    f"<b>Контакт:</b> {escape(str(item['contact_value']))}",
                     *_dialog_context(item, chat_url),
                 ]
                 _api_call(token, "sendMessage", {
                     "chat_id": recipient,
                     "text": "\n".join(context),
+                    "parse_mode": "HTML",
                     "disable_web_page_preview": True,
                 }, opener=opener)
             except Exception as exc:

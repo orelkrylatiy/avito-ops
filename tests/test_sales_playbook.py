@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from avito_worker.humanizer import (
@@ -30,7 +31,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                 trial_available=True,
                 trial_free=True,
                 contact_policy="ask_client",
-                contact_channel="Telegram",
+                contact_channel="номер телефона или Telegram username",
             ),
             "voice_description": "Коротко и естественно",
             "voice_prefer": ("Прямой ответ", "Один вопрос максимум"),
@@ -125,10 +126,10 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         rules = "\n".join(plan.business_rules)
         self.assertIn("только один следующий шаг", rules)
-        self.assertIn("Не проси Telegram", rules)
+        self.assertIn("Не проси контакт", rules)
         self.assertNotIn("попроси контакт клиента", rules)
 
-    def test_unknown_goal_reply_asks_goal_and_telegram_without_multiple_questions(self):
+    def test_unknown_goal_reply_asks_only_goal_before_telegram(self):
         request = build_chat_reply_request(
             self.listing(language="sk"),
             [("user", "Dobrý deň, zaujíma ma slovenčina.")],
@@ -136,8 +137,105 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         rules = "\n".join(request.business_rules)
         self.assertIn("один короткий вопрос о цели", rules)
-        self.assertIn("Попроси клиента прислать свой username", rules)
+        self.assertIn("контакт пока не проси", rules)
+        self.assertNotIn("Попроси клиента прислать свой username", rules)
+        self.assertIn("не запрашивай внешний контакт до ответа клиента", rules)
         self.assertIs(request.ask_question_override, True)
+
+    def test_goal_response_is_followed_by_a_phone_or_username_request(self):
+        plan = SalesEngine().plan_reply(
+            self.listing(), SalesRuntimeContext(),
+            latest_message="Хочу учить словацкий для работы.",
+            conversation=[("user", "Здравствуйте"),
+                          ("assistant", "Для чего хотите изучать язык?"),
+                          ("user", "Хочу учить словацкий для работы.")],
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertEqual(plan.action, "request_external_contact")
+        self.assertIn("номер телефона или Telegram username", rules)
+        self.assertNotIn("Задай вопрос о цели", rules)
+        self.assertIn("цель уже выяснена", rules)
+
+    def test_teacher_telegram_is_shared_only_when_client_asks(self):
+        listing = self.listing(offer=replace(
+            self.listing().offer,
+            share_on_request_channel="Telegram",
+            share_on_request_handle="@tripplt",
+        ))
+        plan = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(), latest_message="Какой у вас Telegram?",
+            conversation=[("user", "Какой у вас Telegram?")],
+        )
+        self.assertEqual(plan.action, "share_teacher_contact")
+        rules = "\n".join(plan.business_rules)
+        self.assertIn("@tripplt", rules)
+        self.assertEqual(plan.context["offer"]["share_on_request_handle"], "@tripplt")
+
+    def test_first_seller_reply_starts_with_a_short_greeting(self):
+        listing = self.listing()
+        engine = SalesEngine()
+        first = engine.plan_reply(
+            listing, SalesRuntimeContext(), latest_message="Сколько стоит?",
+            conversation=[("user", "Сколько стоит?")],
+        )
+        self.assertIn("Начни ответ с короткого приветствия на русском языке.",
+                      "\n".join(first.business_rules))
+        later = engine.plan_reply(
+            listing, SalesRuntimeContext(), latest_message="Сколько стоит?",
+            conversation=[("user", "Здравствуйте"), ("assistant", "Здравствуйте!"),
+                          ("user", "Сколько стоит?")],
+        )
+        self.assertNotIn("Начни ответ с короткого приветствия на русском языке.",
+                         "\n".join(later.business_rules))
+
+    def test_first_reply_without_greeting_gets_one_retry_then_fails_closed(self):
+        from types import SimpleNamespace
+        from avito_worker.humanizer import _validate_russian_or_retry
+
+        class Result:
+            valid = True
+
+            def __init__(self, value):
+                self.value = value
+
+            def __str__(self):
+                return self.value
+
+        class Framework:
+            def __init__(self, reply):
+                self.reply = reply
+                self.calls = 0
+
+            def generate(self, _request):
+                self.calls += 1
+                return Result(self.reply)
+
+        request = SimpleNamespace(business_rules=[])
+        framework = Framework("Здравствуйте! Конечно, подскажу.")
+        repaired = _validate_russian_or_retry(
+            framework, request, "Конечно, подскажу.",
+            kind="reply", require_greeting=True,
+        )
+        self.assertTrue(repaired.startswith("Здравствуйте!"))
+        self.assertEqual(framework.calls, 1)
+
+        framework = Framework("Конечно, подскажу.")
+        with self.assertRaisesRegex(ValueError, "Russian greeting"):
+            _validate_russian_or_retry(
+                framework, request, "Конечно, подскажу.", kind="reply",
+                require_greeting=True,
+            )
+        self.assertEqual(framework.calls, 1)
+
+    def test_receiving_telegram_contact_gets_a_thank_you_and_move_to_telegram(self):
+        plan = SalesEngine().plan_reply(
+            self.listing(), SalesRuntimeContext(), latest_message="Мой Telegram @client_name",
+            conversation=[("user", "Мой Telegram @client_name")],
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertEqual(plan.action, "acknowledge_received_contact")
+        self.assertIn("подтверди, что получил его", rules)
+        self.assertIn("не утверждай", rules)
 
     def test_latest_message_intent_overrides_default_stage_action(self):
         engine = SalesEngine()
@@ -160,10 +258,13 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             state,
         )
         self.assertEqual(request.context["sales_decision"]["action"], "answer_price_question")
-        self.assertIs(request.ask_question_override, True)
+        self.assertIs(request.ask_question_override, False)
         rules = "\n".join(request.business_rules)
-        self.assertIn("стоимость зависит от цели и объёма", rules)
-        self.assertIn("Не называй числовую цену в этом ответе в Avito", rules)
+        self.assertIn("На прямой вопрос сразу назови индивидуальную цену", rules)
+        self.assertIn("1234 ₽", rules)
+        self.assertIn("вопрос о цели занятий", rules)
+        self.assertIn("контакт в этом сообщении не проси", rules)
+        self.assertNotIn("Не называй числовую цену в этом ответе в Avito", rules)
 
         objection = engine.plan_reply(
             listing,
@@ -194,6 +295,26 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertNotIn("один короткий вопрос о цели", rules)
         self.assertIn("Контакт уже запрашивали; не повторяй просьбу", rules)
 
+    def test_planned_admission_in_russian_history_prevents_reasking_goal(self):
+        conversation = [
+            ("user", "Дочь планирует поступать в Словакии на медицинский факультет. "
+                     "В 2028 году решили начать изучать язык чуть раньше."),
+            ("assistant", "Цель понятна, помогу с языком под эту задачу."),
+            ("user", "@example_user"),
+            ("user", "Зовут Юля"),
+            ("user", "Я живу в Петропавловске. Разница с Москвой +8 часов."),
+        ]
+        request = build_chat_reply_request(
+            self.listing(), conversation, SalesRuntimeContext(stage="unknown"),
+        )
+        state = request.context["conversation_state"]
+        self.assertEqual(
+            state["client_goal"], "stated in verified conversation history",
+        )
+        self.assertEqual(request.context["sales_decision"]["action"], "offer_trial")
+        rules = "\n".join(request.business_rules)
+        self.assertNotIn("один короткий вопрос о цели", rules)
+
     def test_second_price_question_gets_configured_quote(self):
         listing = self.listing(language="sk", offer=Offer(
             price_rub=987,
@@ -213,7 +334,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertTrue(request.context["conversation_state"]["price_question_answered"])
         rules = "\n".join(request.business_rules)
         self.assertIn("987 ₽ за lekciu", rules)
-        self.assertIn("Не откладывай цену до Telegram", rules)
+        self.assertIn("Не откладывай ответ до передачи контакта", rules)
 
     def test_latest_message_opt_out_blocks_and_refusal_closes_respectfully(self):
         engine = SalesEngine()
@@ -370,6 +491,40 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             "followup_requires_unanswered_outbound",
         )
 
+    def test_followup_is_suppressed_after_client_shares_contact(self):
+        listing = self.listing(follow_up_enabled=True)
+        for contact in ("Мой Telegram: @client_name", "Мой номер: +7 999 123-45-67"):
+            plan = SalesEngine().plan_followup(
+                listing,
+                SalesRuntimeContext(),
+                [("user", "Хочу заниматься"), ("assistant", "Напишите, пожалуйста."),
+                 ("user", contact), ("assistant", "Спасибо, напишу вам там.")],
+            )
+            self.assertFalse(plan.allowed)
+            self.assertEqual(plan.block_reason, "client_contact_received")
+
+        plan = SalesEngine().plan_followup(
+            listing,
+            SalesRuntimeContext(client_contact_received=True),
+            [("user", "Хочу заниматься"), ("assistant", "Продолжим?")],
+        )
+        self.assertFalse(plan.allowed)
+        self.assertEqual(plan.block_reason, "client_contact_received")
+
+    def test_followup_is_suppressed_when_history_contains_prior_seller_double_send(self):
+        plan = SalesEngine().plan_followup(
+            self.listing(follow_up_enabled=True),
+            SalesRuntimeContext(),
+            [("user", "Сколько стоит?"),
+             ("assistant", "Занятие стоит 1234 ₽."),
+             ("assistant", "Напоминаю о нашем разговоре."),
+             ("user", "Спасибо, подумаю."),
+             ("assistant", "Хорошо, буду ждать."),
+             ("assistant", "Продолжим, когда будет удобно.")],
+        )
+        self.assertFalse(plan.allowed)
+        self.assertEqual(plan.block_reason, "followup_already_attempted")
+
     def test_followup_uses_same_sales_packet(self):
         listing = self.listing(follow_up_enabled=True)
         conversation = [
@@ -392,6 +547,69 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.objective, "one_soft_followup")
         self.assertIn("Общая стратегия продаж из приватной конфигурации", "\n".join(plan.business_rules))
 
+    def test_followup_after_price_does_not_call_out_nonresponse_or_offer_pair_price(self):
+        listing = self.listing(
+            follow_up_enabled=True,
+            offer=Offer(
+                price_rub=2000,
+                price_unit="час",
+                price_policy="on_request",
+                pair_price_rub=1500,
+                pair_price_unit="час",
+            ),
+            pair_price_followup_template=(
+                "Могу предложить занятия в паре по {pair_price_rub} ₽ за "
+                "{pair_price_unit} — так выгоднее. Рассмотреть такой вариант?"
+            ),
+        )
+        engine = SalesEngine()
+        question = "Сколько стоит индивидуальное занятие?"
+        direct_request = build_chat_reply_request(
+            listing, [("user", question)], SalesRuntimeContext(),
+        )
+        self.assertEqual(direct_request.context["offer"]["price_rub"], 2000)
+        self.assertNotIn("pair_price_rub", direct_request.context["offer"])
+        self.assertIn("2000 ₽ за час", "\n".join(direct_request.business_rules))
+
+        price_followup = engine.plan_followup(
+            listing, SalesRuntimeContext(),
+            [
+                ("user", question),
+                ("assistant", "Индивидуальные занятия стоят 2 000 ₽ за час."),
+            ],
+        )
+        self.assertNotIn("pair_price_rub", price_followup.context["offer"])
+        self.assertNotIn("не ответил на индивидуальную цену", "\n".join(price_followup.business_rules))
+        self.assertIn("не напоминай об игнорировании", "\n".join(price_followup.business_rules))
+
+        unrelated_followup = engine.plan_followup(
+            listing, SalesRuntimeContext(),
+            [("user", "Хотим заниматься вечером."), ("assistant", "Хорошо, уточню время.")],
+        )
+        self.assertNotIn("pair_price_rub", unrelated_followup.context["offer"])
+
+        unanswered_without_quote = engine.plan_followup(
+            listing, SalesRuntimeContext(),
+            [("user", question), ("assistant", "Уточню и вернусь с ответом.")],
+        )
+        self.assertNotIn("pair_price_rub", unanswered_without_quote.context["offer"])
+
+    def test_short_price_delay_requires_exact_configured_amount(self):
+        listing = self.listing(offer=Offer(price_rub=500, price_unit="занятие"))
+        engine = SalesEngine()
+        self.assertTrue(engine.is_price_answer_waiting_for_reply(
+            listing, SalesRuntimeContext(),
+            [("user", "Сколько стоит?"), ("assistant", "Стоимость — 500 ₽ за занятие.")],
+        ))
+        self.assertFalse(engine.is_price_answer_waiting_for_reply(
+            listing, SalesRuntimeContext(),
+            [("user", "Сколько стоит?"), ("assistant", "Другой тариф — 1 500 ₽.")],
+        ))
+        self.assertFalse(engine.is_price_answer_waiting_for_reply(
+            listing, SalesRuntimeContext(),
+            [("user", "Хочу заниматься вечером."), ("assistant", "500 ₽ за занятие.")],
+        ))
+
     def test_synthetic_chat_pipeline_uses_mock_provider_and_never_sends(self):
         fixture = Path(__file__).parent / "fixtures" / "chat-reply-synthetic.json"
         result = run_chat_synthetic(fixture)
@@ -400,7 +618,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(result["provider"], "mock")
         self.assertEqual(
             result["text"],
-            "Да, пробное занятие бесплатное.",
+            "Здравствуйте! Да, пробное занятие бесплатное.",
         )
         self.assertFalse(result["sent"])
         import json

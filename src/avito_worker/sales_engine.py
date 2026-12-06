@@ -11,6 +11,7 @@ import unicodedata
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .contacts import extract_contacts
 from .listing_config import Listing
 
 
@@ -159,6 +160,8 @@ def _approved_offer(listing: Listing, state: SalesRuntimeContext) -> dict[str, A
         "contact_handle": (
             offer.contact_handle if offer.contact_policy == "share_configured" else None
         ),
+        "share_on_request_channel": offer.share_on_request_channel,
+        "share_on_request_handle": offer.share_on_request_handle,
     }
 
 
@@ -261,6 +264,9 @@ class SalesEngine:
         r"(?:chcem\s+(?:sa\s+)?(?:učiť|naučiť)|potrebujem\s+sloven|"
         r"kvôli\s+(?:práci|štúdiu|skúšk|sťahovaniu)|na\s+(?:skúšk|štúdium)|"
         r"цель\s+.{0,30}(?:учить|изучать|выучить)|хочу\s+(?:учить|изучать|выучить|поступ|переехать)|"
+        r"(?:планир\w*|собир\w*|хоч\w*)\s+(?!не\b)(?:\w+\s+){0,4}"
+        r"(?:поступ\w*|изуч\w*|учиться|переезж\w*|экзамен\w*|работ\w*)|"
+        r"поступ\w*\s+(?:в|на)\s+(?:медицинск\w*|университет|вуз)|"
         r"для\s+(?:работ|уч[её]б|поступлен|экзамен|переезд)|изучать\s+.{0,20}для)",
         re.IGNORECASE,
     )
@@ -272,6 +278,18 @@ class SalesEngine:
     _TELEGRAM_CONTACT = re.compile(
         r"(?:@[A-Za-z0-9_]{5,}|(?:https?://)?(?:t\.me|telegram\.me)/[A-Za-z0-9_]+|"
         r"(?:telegram|телеграм)\s*[:=]\s*[A-Za-z0-9_]{5,})",
+        re.IGNORECASE,
+    )
+    _TEACHER_CONTACT_REQUEST = re.compile(
+        r"(?:как\s+с\s+вами\s+связаться|(?:ваш|твой|ваше)\s+(?:телеграм|telegram|тг|tg|номер|телефон)|"
+        r"(?:скинь(?:те)?|дайте|пришлите|напиши(?:те)?)\s+(?:(?:свой|ваш|твой)\s+)?(?:телеграм|telegram|тг|tg|номер|телефон)|"
+        r"(?:есть|какой)\s+(?:ли\s+)?(?:у\s+вас\s+)?(?:телеграм|telegram|тг|tg)|"
+        r"можно\s+(?:ваш|твой)?\s*(?:телеграм|telegram|тг|tg|номер|телефон))",
+        re.IGNORECASE,
+    )
+    _CLIENT_CONTACT_REQUESTED = re.compile(
+        r"(?:пришли|пришлите|скинь|скиньте|оставь|оставьте|поделись|поделитесь|отправь|отправьте)\s+.{0,30}"
+        r"(?:телефон|номер|username|ник|контакт)",
         re.IGNORECASE,
     )
 
@@ -310,8 +328,16 @@ class SalesEngine:
             not isinstance(latest_message, str) or not latest_message.strip()
         ):
             raise ValueError("latest incoming message must be non-empty text")
+        first_seller_reply = (
+            conversation is not None
+            and not any(role == "assistant" for role, _ in self._validate_history(conversation))
+        )
 
         intent = self._detect_buyer_intent(latest_message or "")
+        client_shared_contact = bool(
+            latest_message
+            and (self._TELEGRAM_CONTACT.search(latest_message) or extract_contacts(latest_message))
+        )
         is_uninspected_image = latest_message == (
             "[Avito attachment metadata: image; content not inspected]"
         )
@@ -319,6 +345,13 @@ class SalesEngine:
             return self._blocked(state, "client_opted_out")
         if state.client_refused or intent == "refusal":
             action, message_type = "respect_refusal", "chat_reply"
+        elif intent == "teacher_contact_request":
+            if listing.offer.share_on_request_channel and listing.offer.share_on_request_handle:
+                action, message_type = "share_teacher_contact", "chat_reply"
+            else:
+                action, message_type = "continue_after_quote", "chat_reply"
+        elif client_shared_contact:
+            action, message_type = "acknowledge_received_contact", "chat_reply"
         elif is_uninspected_image:
             action, message_type = "clarify_uninspected_image", "chat_reply"
         elif intent == "price_objection" and state.price_state in {"quoted", "declined"}:
@@ -329,16 +362,62 @@ class SalesEngine:
             action, message_type = "answer_trial_question", "chat_reply"
         elif intent == "scheduling_question":
             action, message_type = "coordinate_time", "scheduling"
+        elif (
+            state.client_goal
+            and state.stage in {"discovery", "qualified"}
+            and not state.contact_requested
+            and not state.client_contact_received
+        ):
+            action, message_type = "request_external_contact", "chat_reply"
         else:
             action, message_type = self._STAGE_ACTIONS[state.stage]
         # Objective is a stable action key. Human-readable instructions come
         # exclusively from the external shared strategy and selected persona.
         objective = action
 
-        return self._build_plan(
+        plan = self._build_plan(
             listing, state, action=action, objective=objective,
             message_type=message_type, followup=False, buyer_intent=intent,
         )
+        if first_seller_reply:
+            plan = replace(
+                plan,
+                business_rules=(
+                    *plan.business_rules,
+                    "Это первое сообщение клиенту. Начни ответ с короткого приветствия на русском языке.",
+                ),
+            )
+        if action == "acknowledge_received_contact":
+            plan = replace(
+                plan,
+                business_rules=(
+                    *plan.business_rules,
+                    "Клиент прислал контакт для связи. Поблагодари и коротко подтверди, "
+                    "что получил его. Не проси контакт повторно и не утверждай, "
+                    "что уже связался.",
+                ),
+            )
+        if action == "request_external_contact":
+            plan = replace(
+                plan,
+                business_rules=(
+                    *plan.business_rules,
+                    "Клиент уже рассказал о цели занятий, а внешний контакт ещё не запрашивали. "
+                    f"Теперь попроси один контакт из настроенного offer: {listing.offer.contact_channel}. "
+                    "Не повторяй вопрос о цели.",
+                ),
+            )
+        if action == "share_teacher_contact":
+            plan = replace(
+                plan,
+                business_rules=(
+                    *plan.business_rules,
+                    "Клиент прямо попросил контакт преподавателя. Поделись только "
+                    f"настроенным контактом: {listing.offer.share_on_request_channel} "
+                    f"{listing.offer.share_on_request_handle}. Не запрашивай контакт клиента.",
+                ),
+            )
+        return plan
 
     @classmethod
     def _detect_buyer_intent(cls, text: str) -> str:
@@ -360,7 +439,34 @@ class SalesEngine:
             return "trial_question"
         if cls._SCHEDULING_QUESTION.search(text) or cls._SK_SCHEDULING_QUESTION.search(normalized):
             return "scheduling_question"
+        if cls._TEACHER_CONTACT_REQUEST.search(text):
+            return "teacher_contact_request"
         return "unknown"
+
+    @classmethod
+    def is_price_answer_waiting_for_reply(
+        cls, listing: Listing, state: SalesRuntimeContext | dict | None,
+        conversation: list[tuple[str, str]],
+    ) -> bool:
+        """Use a short follow-up delay only after a direct, configured price answer."""
+        history = cls._validate_history(conversation)
+        if len(history) < 2 or history[-1][0] != "assistant":
+            return False
+        latest_inbound = next(
+            (text for role, text in reversed(history[:-1]) if role == "user"), None
+        )
+        if latest_inbound is None or cls._detect_buyer_intent(latest_inbound) != "price_question":
+            return False
+        runtime = cls._coerce_state(state)
+        price = runtime.quoted_price_rub or runtime.price_rub or listing.offer.price_rub
+        if price is None:
+            return False
+        digits = re.sub(r"\D", "", str(price))
+        quoted_amounts = {
+            re.sub(r"\D", "", token)
+            for token in re.findall(r"(?<!\d)\d(?:[\d\s.,]*\d)?(?!\d)", history[-1][1])
+        }
+        return bool(digits and digits in quoted_amounts)
 
     def plan_followup(
         self,
@@ -380,6 +486,10 @@ class SalesEngine:
             or state.manual_review_required or state.stage in {"booked", "closed"}
         ):
             return self._blocked(state, "followup_blocked_by_state", followup=True)
+        # Once the buyer has shared a usable external contact, move the
+        # conversation off Avito and do not send a cold follow-up there.
+        if state.client_contact_received:
+            return self._blocked(state, "client_contact_received", followup=True)
         if state.followup_attempted:
             return self._blocked(state, "followup_already_attempted", followup=True)
         history = self._validate_history(conversation)
@@ -391,7 +501,7 @@ class SalesEngine:
             return self._blocked(state, "client_opted_out", followup=True)
         if intent == "refusal":
             return self._blocked(state, "client_refused", followup=True)
-        return self._build_plan(
+        plan = self._build_plan(
             listing,
             state,
             action="one_soft_followup",
@@ -399,6 +509,7 @@ class SalesEngine:
             message_type="follow_up",
             followup=True,
         )
+        return plan
 
     def _build_plan(
         self,
@@ -446,63 +557,51 @@ class SalesEngine:
             "Не обещай гарантированное поступление, экзаменационные баллы, "
             "быстрый результат или гарантированный прогресс.",
         ])
-        self._offer_rules(
-            rules, offer, state,
-            defer_price_to_telegram=(
-                buyer_intent == "price_question" and not state.price_question_answered
-            ),
-        )
+        self._offer_rules(rules, offer, state)
         if action == "clarify_uninspected_image":
             rules.append(
                 "Последнее сообщение — вложение-изображение; его содержимое не просматривали. "
-                "Не делай выводов о картинке и не утверждай, что видел её. Ответь на словацком "
+                "Не делай выводов о картинке и не утверждай, что видел её. Ответь по-русски "
                 "одной короткой просьбой описать, что на изображении. Не задавай в этом сообщении "
-                "вопрос о цели, цене, времени и не проси Telegram."
+                "вопрос о цели, цене, времени или контакт."
             )
         else:
             self._scheduling_rules(rules, state)
             self._contact_rules(rules, offer, state, action=action)
         if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
             rules.append(
-                "Продолжай продажный диалог: после прямого ответа задай ровно один "
-                "короткий вопрос о цели изучения языка. Если Telegram ещё не просили "
-                "и клиент его не присылал, также попроси его собственный username, "
-                "чтобы продолжить там. Не повторяй просьбы из истории."
+                "Продолжай разговор: после прямого ответа задай ровно один короткий "
+                "вопрос о цели изучения языка. Сначала узнай цель; контакт пока не проси. "
+                "Не повторяй просьбы из истории."
             )
         if buyer_intent == "price_question":
-            if state.price_question_answered:
-                if offer["price_rub"] is None:
-                    price_rule = (
-                        "Клиент повторно спрашивает цену, но одобренная сумма не настроена. "
-                        "Не выдумывай её; предложи уточнить стоимость в Telegram."
-                    )
-                else:
-                    quoted = f"{offer['price_rub']} ₽"
-                    if offer["price_unit"]:
-                        quoted += f" за {offer['price_unit']}"
-                    price_rule = (
-                        "Клиент повторно спрашивает цену после общего ответа. Теперь назови "
-                        f"точную настроенную стоимость: {quoted}. Не откладывай цену до "
-                        "Telegram и не подменяй тариф."
-                    )
-            else:
+            if offer["price_rub"] is None:
                 price_rule = (
-                    "На первый вопрос о цене не называй сумму в Avito. Объясни, что "
-                    "стоимость зависит от цели и объёма обучения; предложи обсудить "
-                    "конкретный вариант в Telegram. Используй слово cena в ответе, "
-                    "чтобы приложение распознало, что на вопрос уже ответили."
+                    "Клиент прямо спросил цену, но одобренная сумма не настроена. "
+                    "Не выдумывай её и предложи уточнить стоимость у преподавателя."
+                )
+            else:
+                quoted = f"{offer['price_rub']} ₽"
+                if offer["price_unit"]:
+                    quoted += f" за {offer['price_unit']}"
+                price_rule = (
+                    "На прямой вопрос сразу назови индивидуальную цену: "
+                    f"{quoted}. Не откладывай ответ до передачи контакта и не предлагай парный тариф "
+                    "в этом сообщении."
                 )
                 if not state.client_goal:
-                    price_rule += " Задай один короткий вопрос о цели обучения."
-                if not state.contact_requested and not state.client_contact_received:
-                    price_rule += " Попроси прислать Telegram username клиента."
-                else:
-                    price_rule += " Не повторяй просьбу о Telegram: она уже была в истории или контакт получен."
-            rules.append(price_rule + " Не сообщай username Ильи.")
+                    price_rule += " Задай ровно один короткий вопрос о цели занятий; контакт в этом сообщении не проси."
+                elif (
+                    offer["contact_policy"] == "ask_client"
+                    and not state.contact_requested
+                    and not state.client_contact_received
+                ):
+                    price_rule += " Попроси один контакт из настроенного offer."
+            rules.append(price_rule + " Не сообщай контакт преподавателя, если клиент его не просил.")
         if action in {"coordinate_time", "move_to_scheduling", "offer_trial"}:
             rules.append(
                 "В этом сообщении только один следующий шаг: обсуждай пробное занятие "
-                "или удобный интервал по Москве. Не проси Telegram или другой контакт "
+                "или удобный интервал по Москве. Не проси внешний контакт "
                 "в том же сообщении."
             )
         if action == "handle_price_objection":
@@ -522,9 +621,32 @@ class SalesEngine:
             "Всегда отвечай клиенту на русском языке; словацкий — предмет занятий, "
             "а не язык общения. Не переключайся на словацкий, даже если клиент пишет "
             "по-словацки. В одном сообщении допускается не более "
-            "одного вопросительного предложения. Вопрос о цели или цене можно "
-            "совместить с одной просьбой прислать Telegram username; не соединяй "
-            "Telegram с выбором времени. Не повторяй контактную просьбу из истории."
+            "одного вопросительного предложения. Не совмещай вопрос о цели с просьбой "
+            "о контакте: сначала узнай цель, после ответа попроси один контакт из "
+            "настроенного offer и затем подтверди следующий шаг. Не проси контакт повторно."
+        )
+        if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
+            rules.append(
+                "Приоритетная последовательность: в этом сообщении спроси только цель "
+                "занятий; не запрашивай внешний контакт до ответа клиента, даже если это "
+                "предлагают другие инструкции выше."
+            )
+        elif action == "request_external_contact":
+            rules.append(
+                "Приоритетная последовательность: цель уже выяснена, поэтому сейчас "
+                "попроси только контакт из настроенного offer и скажи, как продолжите. "
+                "Не повторяй вопрос о цели и не обсуждай отсутствие ответа на цену."
+            )
+        if followup:
+            rules.append(
+                "Follow-up звучит как естественное продолжение диалога. Не говори, "
+                "что клиент не ответил на цену, не напоминай об игнорировании и не "
+                "упрекай; коротко вернись к последнему незакрытому шагу."
+            )
+        rules.append(
+            "Пиши разговорно, тепло и по-человечески, без канцелярита. Уместно "
+            "добавляй смайлики или скобки в естественных местах, но не перегружай "
+            "сообщение и не вставляй их механически."
         )
         if state.client_refused:
             rules.append("Клиент отказался: уважай решение, не спорь и не продолжай продажу.")
@@ -544,7 +666,6 @@ class SalesEngine:
     @staticmethod
     def _offer_rules(
         rules: list[str], offer: dict[str, Any], state: SalesRuntimeContext,
-        *, defer_price_to_telegram: bool = False,
     ) -> None:
         price = offer["price_rub"]
         if price is None:
@@ -557,11 +678,6 @@ class SalesEngine:
         elif state.price_state in {"quoted", "declined"}:
             rules.append(
                 f"Клиенту уже называли {price} ₽. Сохраняй эту котировку и не подменяй её."
-            )
-        elif defer_price_to_telegram:
-            rules.append(
-                "Не называй числовую цену в этом ответе в Avito. Перенеси обсуждение "
-                "конкретной стоимости в Telegram после выяснения цели и объёма обучения."
             )
         else:
             price_text = f"{price} ₽"
@@ -638,16 +754,20 @@ class SalesEngine:
         elif action in {
             "coordinate_time", "move_to_scheduling", "offer_trial",
             "answer_trial_question",
-        }:
+        } or (action == "answer_price_question" and not state.client_goal):
             rules.append(
                 "Сейчас не запрашивай внешний контакт: сначала закончи один текущий "
-                "шаг разговора в Avito. Не проси Telegram вместе с ответом по цене, "
+                "шаг разговора в Avito. Не проси контакт вместе с ответом по цене, "
                 "пробному занятию или расписанию."
+            )
+        elif action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
+            rules.append(
+                "Сначала выясни цель занятий. Не проси внешний контакт до ответа клиента."
             )
         elif offer["contact_policy"] == "ask_client":
             rules.append(
-                f"Попроси клиента прислать свой username в {offer['contact_channel']}, "
-                "чтобы продолжить разговор там. Не выдумывай контакт преподавателя. "
+                f"Попроси клиента прислать один контакт: {offer['contact_channel']}. "
+                "Не выдумывай контакт преподавателя. "
                 "Если клиент уже прислал контакт или продавец уже просил его в истории, "
                 "не повторяй просьбу."
             )
@@ -717,18 +837,23 @@ class SalesEngine:
         price_question_answered = state.price_question_answered
         contact_requested = state.contact_requested
         contact_received = state.client_contact_received
-        last_inbound = max(
-            (index for index, (role, _) in enumerate(history) if role == "user"),
-            default=-1,
-        )
-        # A first seller message answers the latest customer turn. Any further
-        # seller message with no intervening customer reply may be a manual
-        # follow-up, so suppress automation rather than risk a duplicate.
-        followup_attempted = state.followup_attempted or sum(
-            role == "assistant" for role, _ in history[last_inbound + 1:]
-        ) > 1
+        # A seller's second message without an intervening customer reply is
+        # evidence of a manual follow-up. Check the full verified window so a
+        # later customer reply cannot make an earlier follow-up disappear.
+        consecutive_seller_messages = 0
+        prior_followup = False
+        for role, _ in history:
+            if role == "assistant":
+                consecutive_seller_messages += 1
+                prior_followup = prior_followup or consecutive_seller_messages > 1
+            else:
+                consecutive_seller_messages = 0
+        followup_attempted = state.followup_attempted or prior_followup
         for role, text in history:
-            if role == "assistant" and cls._TELEGRAM_MENTION.search(text):
+            if role == "assistant" and (
+                cls._TELEGRAM_MENTION.search(text)
+                or cls._CLIENT_CONTACT_REQUESTED.search(text)
+            ):
                 # Avoid repeating an external-contact ask after any earlier
                 # seller mention; this intentionally prefers a false skip.
                 contact_requested = True
@@ -737,7 +862,7 @@ class SalesEngine:
             if role == "user":
                 if client_goal is None and cls._GOAL_STATED.search(text):
                     client_goal = "stated in verified conversation history"
-                if cls._TELEGRAM_CONTACT.search(text):
+                if cls._TELEGRAM_CONTACT.search(text) or extract_contacts(text):
                     contact_received = True
         stage = state.stage
         if client_goal and stage in {"unknown", "new"}:

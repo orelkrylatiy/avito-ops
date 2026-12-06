@@ -445,6 +445,30 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaisesRegex(ReconRequired, "platform event"):
             normalize_live_thread(thread)
 
+    def test_exact_empty_chat_created_event_is_not_fabricated_into_a_message(self):
+        thread = {
+            "origin": "https://www.avito.ru",
+            "path": "/profile/messenger/channel/chat-created-1",
+            "login_required": False, "captcha": False, "account_verified": True,
+            "loading": False, "history_loaded": True,
+            "bounded_window_verified": True,
+            "platform_event": "empty_chat_created",
+            "chat_id": "chat-created-1", "listing_title": "Slovak",
+            "listing_id": "slovak-1", "root_count": 1,
+            "messages": [{
+                "kind": "platform_system",
+                "source_marker": "platformMessage/text",
+                "text": "✏️ Пользователь создал чат, но пока ничего не написал. "
+                        "Напишите первыми и ускорьте вашу сделку!",
+            }],
+        }
+        chat = normalize_live_thread(thread)
+        self.assertEqual(chat.messages, ())
+        self.assertEqual(chat.platform_event, "empty_chat_created")
+        thread["messages"][0]["text"] = "A different system event"
+        with self.assertRaisesRegex(ReconRequired, "system marker"):
+            normalize_live_thread(thread)
+
     def test_live_thread_preserves_verified_image_as_uninspected_attachment_metadata(self):
         thread = {
             "origin": "https://www.avito.ru",

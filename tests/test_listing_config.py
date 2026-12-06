@@ -92,6 +92,32 @@ class ListingRoutingTests(unittest.TestCase):
             )["sk"]
         self.assertEqual(listing.playbook, "PRIVATE_SHARED_SALES_STRATEGY")
 
+    def test_pair_price_followup_template_loads_only_with_approved_pair_offer(self):
+        routes = [{
+            "id": "sk", "name": "Slovak", "persona_id": "slovak-tutor",
+            "enabled": True, "timezone": "Europe/Moscow",
+        }]
+        persona = self.persona(
+            offer={
+                "price_rub": 2000, "price_unit": "час",
+                "pair_price_rub": 1500, "pair_price_unit": "час",
+            },
+            pair_price_followup_template=(
+                "Пара стоит {pair_price_rub} ₽ за {pair_price_unit}. Рассмотреть?"
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, {"slovak-tutor": persona})
+            listing = load_listings(path, persona_dir=persona_dir)["sk"]
+        self.assertEqual(listing.offer.pair_price_rub, 1500)
+        self.assertEqual(listing.pair_price_followup_template, persona["pair_price_followup_template"])
+
+        persona["offer"].pop("pair_price_unit")
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(Path(directory), routes, {"slovak-tutor": persona})
+            with self.assertRaisesRegex(ValueError, "configured together"):
+                load_listings(path, persona_dir=persona_dir)
+
     def test_persona_file_is_required_and_identifier_cannot_escape_directory(self):
         routes = [{
             "id": "sk", "name": "Slovak", "persona_id": "../outside",

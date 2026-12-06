@@ -42,6 +42,9 @@ class Chat:
     messages: tuple[Message, ...]
     listing_id: str = ""
     peer_name: str = ""
+    platform_event: str = ""
+    preview_at: str = ""
+    preview_read_state: bool | None = None
 
     def __post_init__(self) -> None:
         if not self.chat_id:

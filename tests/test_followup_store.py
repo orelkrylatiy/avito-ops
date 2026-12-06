@@ -15,15 +15,13 @@ class FollowupStoreTests(unittest.TestCase):
     def test_worker_cycle_plans_after_new_outbound_and_cancels_on_inbound(self):
         sent_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=2)
         bootstrap_in = sent_at - timedelta(minutes=30)
-        bootstrap_out = sent_at - timedelta(minutes=28)
         listing = Listing(
             '1', 'Slovak', 'sk', 'ilya', True, 'Europe/Moscow',
-            follow_up_enabled=True, follow_up_delay_minutes=10,
+            follow_up_enabled=True, follow_up_delay_minutes=1440,
             quiet_hours_enabled=False,
         )
         baseline = Chat('chat', 'student', (
             Message('in1', 'in', 'Dobrý deň, mám záujem.', bootstrap_in.isoformat()),
-            Message('out0', 'out', 'Dobrý deň!', bootstrap_out.isoformat()),
         ), listing_id='1')
         replied = Chat('chat', 'student', baseline.messages + (
             Message('out1', 'out', 'Môžeme pokračovať v slovenčine.', sent_at.isoformat()),
@@ -44,7 +42,7 @@ class FollowupStoreTests(unittest.TestCase):
             due = datetime.fromisoformat(
                 store.db.execute('SELECT scheduled_at_utc FROM followup_plans').fetchone()[0]
             )
-            self.assertEqual(due, sent_at + timedelta(minutes=10))
+            self.assertEqual(due, sent_at + timedelta(minutes=1440))
             repeated = asyncio.run(run_once(Reader(replied), store, listings={'1': listing}))
             self.assertEqual(repeated['followup_plans_created'], 0)
             ignored = Chat('chat', 'student', replied.messages + (
@@ -53,6 +51,39 @@ class FollowupStoreTests(unittest.TestCase):
             ), listing_id='1')
             asyncio.run(run_once(Reader(ignored), store, listings={'1': listing}))
             self.assertEqual(store.followup_plans()[0]['status'], 'cancelled')
+            store.close()
+
+    def test_price_answer_gets_one_followup_after_fifteen_minutes(self):
+        from avito_worker.listing_config import Offer
+
+        listing = Listing(
+            '1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow',
+            follow_up_enabled=True, follow_up_delay_minutes=1440,
+            quiet_hours_enabled=False, offer=Offer(price_rub=1200, price_unit='занятие'),
+        )
+        asked_at = '2026-11-29T12:00:00+00:00'
+        answered_at = '2026-11-29T12:02:00+00:00'
+        question = Chat('chat', 'student', (
+            Message('in-price', 'in', 'Сколько стоит занятие?', asked_at),
+        ), listing_id='1')
+        answer = Chat('chat', 'student', question.messages + (
+            Message('out-price', 'out', 'Стоимость занятия — 1200 ₽.', answered_at),
+        ), listing_id='1')
+
+        class Reader:
+            def __init__(self, chat):
+                self.chat = chat
+
+            async def read_chats(self):
+                return [self.chat]
+
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            asyncio.run(run_once(Reader(question), store, bootstrap=True, listings={'1': listing}))
+            result = asyncio.run(run_once(Reader(answer), store, listings={'1': listing}))
+            self.assertEqual(result['followup_plans_created'], 1)
+            due = store.db.execute('SELECT scheduled_at_utc FROM followup_plans').fetchone()[0]
+            self.assertEqual(due, '2026-11-29T12:17:00+00:00')
             store.close()
 
     def test_worker_cycle_never_plans_after_slovak_refusal_or_opt_out(self):
@@ -74,7 +105,7 @@ class FollowupStoreTests(unittest.TestCase):
 
     def test_due_candidates_after_restart_require_current_listing_and_fresh_check(self):
         from dataclasses import replace
-        listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)
+        listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True, follow_up_delay_minutes=10)
         chat = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T12:03:00+00:00')), listing_id='1')
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'state.db'
@@ -100,7 +131,7 @@ class FollowupStoreTests(unittest.TestCase):
             store.close()
 
     def test_new_outbound_cancels_old_plan_before_replanning(self):
-        listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True)
+        listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow', follow_up_enabled=True, follow_up_delay_minutes=10)
         first = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T12:03:00+00:00')), listing_id='1')
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'state.db'
@@ -154,7 +185,8 @@ class FollowupStoreTests(unittest.TestCase):
         from datetime import time
         listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Asia/Almaty',
                           follow_up_enabled=True, quiet_hours_start=time(21),
-                          quiet_hours_end=time(10), quiet_hours_timezone='Europe/Moscow')
+                          quiet_hours_end=time(10), quiet_hours_timezone='Europe/Moscow',
+                          follow_up_delay_minutes=10)
         chat = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T17:50:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T17:55:00+00:00')), listing_id='1')
         with tempfile.TemporaryDirectory() as d:
             store = Store(Path(d) / 'state.db')
@@ -165,7 +197,7 @@ class FollowupStoreTests(unittest.TestCase):
 
     def test_due_draft_uses_persona_once(self):
         from humanizer_framework import MockProvider
-        listing = Listing('1', 'Slovak', 'ru', 'tutor', True, 'Europe/Moscow', facts={'subject': 'Slovak'}, follow_up_enabled=True)
+        listing = Listing('1', 'Slovak', 'ru', 'tutor', True, 'Europe/Moscow', facts={'subject': 'Slovak'}, follow_up_enabled=True, follow_up_delay_minutes=10)
         chat = Chat('chat', 'client', (Message('in1', 'in', 'Dobrý deň', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Dobrý deň', '2026-11-29T12:03:00+00:00')), listing_id='1')
         with tempfile.TemporaryDirectory() as d:
             store = Store(Path(d) / 'state.db')
@@ -181,7 +213,7 @@ class FollowupStoreTests(unittest.TestCase):
             store.close()
 
     def test_deduplicates_after_restart_and_cancels_on_inbound(self):
-        listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Europe/Moscow', follow_up_enabled=True)
+        listing = Listing('1', 'Slovak', 'sk', 'tutor', True, 'Europe/Moscow', follow_up_enabled=True, follow_up_delay_minutes=10)
         first = Chat('chat', 'client', (Message('in1', 'in', 'Hello', '2026-11-29T12:00:00+00:00'), Message('out1', 'out', 'Hi', '2026-11-29T12:03:00+00:00')), listing_id='1')
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'state.db'

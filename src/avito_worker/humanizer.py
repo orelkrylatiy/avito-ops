@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -99,25 +100,46 @@ def _verified_conversation(conversation):
     return result
 
 
-def _validate_russian_or_retry(framework, request, body: str, *, kind: str) -> str:
+_RUSSIAN_GREETING = re.compile(
+    r"^\s*(?:здравствуйте|добрый\s+день|доброе\s+утро|добрый\s+вечер|привет(?:ствую)?)"
+    r"(?:\b|[!,.…:;—-])",
+    re.IGNORECASE,
+)
+
+
+def _validate_russian_or_retry(
+    framework, request, body: str, *, kind: str, require_greeting: bool = False,
+) -> str:
     """Retry one invalid draft in Russian; invalid second drafts fail closed."""
     from .autonomous_sender import validate_generated_body
     from .guards import OperationBlocked
 
     try:
         validate_generated_body(body, kind=kind, language="ru")
+        if require_greeting and not _RUSSIAN_GREETING.match(body):
+            raise OperationBlocked("First reply must begin with a Russian greeting")
         return body
     except OperationBlocked:
-        request.business_rules.append(
-            "Предыдущий вариант не прошёл проверку языка. Перепиши его только на "
-            "русском языке. Словацкий — предмет занятий, а не язык общения. "
-            "Не используй словацкие или чешские фразы и не отвечай на языке клиента."
-        )
+        if require_greeting:
+            request.business_rules.append(
+                "Предыдущий вариант не прошёл проверку языка или приветствия. "
+                "Перепиши его только на русском и начни с короткого приветствия. "
+                "Словацкий — предмет занятий, а не язык общения. Сначала спроси цель; "
+                "внешний контакт попроси только после ответа о цели."
+            )
+        else:
+            request.business_rules.append(
+                "Предыдущий вариант не прошёл проверку языка. Перепиши его только на "
+                "русском языке. Словацкий — предмет занятий, а не язык общения. "
+                "Не используй словацкие или чешские фразы и не отвечай на языке клиента."
+            )
     result = framework.generate(request)
     if not result.valid or not str(result).strip():
         raise ValueError(f"Humanizer returned an invalid {kind} retry")
     body = str(result).strip()
     validate_generated_body(body, kind=kind, language="ru")
+    if require_greeting and not _RUSSIAN_GREETING.match(body):
+        raise ValueError("Humanizer first reply did not begin with a Russian greeting")
     return body
 
 
@@ -151,7 +173,7 @@ def build_humanizer_request(listing, conversation, sales_plan):
         ask_question_override=sales_plan.action in {
             "answer_and_discover_goal", "clarify_need", "coordinate_time",
             "move_to_scheduling", "offer_trial", "handle_price_objection",
-            "answer_price_question", "continue_after_quote", "one_soft_followup",
+            "continue_after_quote", "one_soft_followup",
             "clarify_uninspected_image",
         },
     )
@@ -199,8 +221,13 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
     result = framework.generate(request)
     if not result.valid or not str(result).strip():
         raise ValueError("Humanizer returned an invalid chat reply")
+    require_greeting = any(
+        "Начни ответ с короткого приветствия на русском языке." in rule
+        for rule in request.business_rules
+    )
     return _validate_russian_or_retry(
         framework, request, str(result).strip(), kind="reply",
+        require_greeting=require_greeting,
     )
 
 

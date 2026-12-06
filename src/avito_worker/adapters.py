@@ -4,16 +4,22 @@ import asyncio
 import json
 import hashlib
 import re
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from .browser_session import local_cdp_playwright
 from .guards import HumanRequired, ReconRequired, cdp_endpoint
 from .models import Chat, Message
 
 _CHANNEL_PATH = re.compile(r"^/profile/messenger/channel/[^/?#]+/?$")
+_EMPTY_CHAT_CREATED_TEXT = re.compile(
+    r"^\s*✏️?\s*пользователь создал чат, но пока ничего не написал\.\s*"
+    r"напишите первыми и ускорьте вашу сделку!?\s*$",
+    re.IGNORECASE,
+)
 
 _INSTALL_INBOX_OBSERVER_JS = r"""({topRows}) => {
   const root = document.querySelector('[data-marker="channels/list"]');
@@ -304,9 +310,35 @@ def normalize_live_thread(snapshot: dict[str, Any]) -> Chat:
         or not isinstance(title, str) or not title
         or not isinstance(listing_id, str) or not listing_id
         or not isinstance(messages, list) or type(root_count) is not int
-        or root_count != len(messages) or not messages
+        or root_count != len(messages)
     ):
         raise ReconRequired("The selected conversation is missing its verified identity or message window.")
+
+    if snapshot.get("platform_event") == "empty_chat_created":
+        path = snapshot.get("path", "")
+        if (
+            not _CHANNEL_PATH.fullmatch(path)
+            or not messages
+            or not all(
+                isinstance(event, dict)
+                and event.get("kind") == "platform_system"
+                and event.get("source_marker") == "platformMessage/text"
+                and isinstance(event.get("text"), str)
+                and _EMPTY_CHAT_CREATED_TEXT.fullmatch(" ".join(event["text"].split()))
+                for event in messages
+            )
+        ):
+            raise ReconRequired("The empty-chat event did not match the verified Avito system marker.")
+        return Chat(
+            chat_id=chat_id,
+            title=title,
+            messages=(),
+            listing_id=listing_id,
+            peer_name=peer_name,
+            platform_event="empty_chat_created",
+        )
+    if not messages:
+        raise ReconRequired("The selected conversation has no supported text messages.")
 
     converted: list[Message] = []
     seen_message_ids: set[str] = set()
@@ -418,18 +450,16 @@ _LIVE_THREAD_JS = r"""(arg) => {
     return null;
   };
   const allRoots = history ? [...history.querySelectorAll('[data-marker="message"]')] : [];
-  const roots = allRoots.filter(el => {
-    if (el.querySelector('[data-marker="platformMessage/text"]')) return false;
-    return true;
-  });
+  const roots = allRoots;
   let channel = null;
-  if (roots.length) {
-    const key = Object.keys(roots[0]).find(k => k.startsWith('__reactFiber'));
-    let fiber = key ? roots[0][key] : null;
+  for (const root of roots) {
+    const key = Object.keys(root).find(k => k.startsWith('__reactFiber'));
+    let fiber = key ? root[key] : null;
     for (let depth = 0; fiber && depth < 40; depth++, fiber = fiber.return) {
       const props = fiber.pendingProps || fiber.memoizedProps;
       if (props && props.channel && typeof props.channel === 'object') { channel = props.channel; break; }
     }
+    if (channel) break;
   }
   const users = channel && Array.isArray(channel.users) ? channel.users : [];
   const owners = users.filter(user => norm(user && user.name) === norm(arg.expectedAccountName));
@@ -438,19 +468,23 @@ _LIVE_THREAD_JS = r"""(arg) => {
   const peerName = peers.length === 1 && typeof peers[0].name === 'string'
     ? peers[0].name.trim() : '';
   let canLoadMore;
-  if (roots.length) {
-    const key = Object.keys(roots[0]).find(k => k.startsWith('__reactFiber'));
-    let fiber = key ? roots[0][key] : null;
+  for (const root of roots) {
+    const key = Object.keys(root).find(k => k.startsWith('__reactFiber'));
+    let fiber = key ? root[key] : null;
     for (let depth = 0; fiber && depth < 40; depth++, fiber = fiber.return) {
       const props = fiber.pendingProps || fiber.memoizedProps;
       if (props && typeof props.canLoadMore === 'boolean') { canLoadMore = props.canLoadMore; break; }
     }
+    if (typeof canLoadMore === 'boolean') break;
   }
   const windowRoots = roots.length > 50 ? roots.slice(-50) : roots;
   const messages = windowRoots.map(el => {
     const source = el.querySelector('[data-marker="platformMessage/text"]') ? 'platformMessage/text' : '';
     const found = messageFor(el);
-    if (!found) return {kind: 'unknown'};
+    if (!found) return source ? {
+      kind: 'platform_system', source_marker: source,
+      text: (el.querySelector('[data-marker="platformMessage/text"]')?.innerText || '').trim(),
+    } : {kind: 'unknown'};
     const message = found.message;
     const senderId = String(message.fromUid || '');
     const direction = senderId && senderId === ownerId ? 'out'
@@ -500,7 +534,13 @@ _LIVE_THREAD_JS = r"""(arg) => {
   const timedMessages = messages.filter(message => message.kind !== 'platform_system');
   const monotonic = timedMessages.every((message, index) => index === 0 ||
     Date.parse(timedMessages[index - 1].at) <= Date.parse(message.at));
-  const boundedWindowVerified = roots.length > 0
+  const accountVerified = !!arg.expectedAccountName && !!profileName && norm(profileName) === norm(arg.expectedAccountName);
+  const chatCreatedOnly = messages.length > 0 && messages.every(message =>
+    message.kind === 'platform_system' && message.source_marker === 'platformMessage/text' &&
+    /^✏️?\s*пользователь создал чат, но пока ничего не написал\.\s*напишите первыми и ускорьте вашу сделку!?$/iu.test(norm(message.text))
+  );
+  const boundedWindowVerified = (chatCreatedOnly && accountVerified && !!history && !!route && !!listingTitle)
+    || (roots.length > 0
     && (roots.length >= 50 || canLoadMore === false)
     && roots.length === messages.length && users.length === 2 && owners.length === 1
     && messages.every(message => message.kind === 'platform_system'
@@ -515,7 +555,7 @@ _LIVE_THREAD_JS = r"""(arg) => {
           && message.direction_side_matches && !message.deleted && message.message_id && message.text)
     && new Set(messages.filter(message => ['conversation', 'deleted', 'attachment'].includes(message.kind)).map(message => message.message_id)).size
       === messages.filter(message => ['conversation', 'deleted', 'attachment'].includes(message.kind)).length
-    && timestampsValid && monotonic;
+    && timestampsValid && monotonic);
   const coverageFailureCodes = [];
   if (!(roots.length >= 50 || canLoadMore === false)) coverageFailureCodes.push('short_window_with_more_or_unknown_history');
   if (roots.length !== messages.length) coverageFailureCodes.push('message_root_count_mismatch');
@@ -537,7 +577,7 @@ _LIVE_THREAD_JS = r"""(arg) => {
   return {
     origin: location.origin, path, chat_id: route ? decodeURIComponent(route[1]) : '',
     login_required: login, captcha,
-    account_verified: !!arg.expectedAccountName && !!profileName && norm(profileName) === norm(arg.expectedAccountName),
+    account_verified: accountVerified,
     loading: [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"],[data-marker*="loading" i]')].some(visible),
     history_loaded: !!history,
     listing_title: listingTitle,
@@ -546,6 +586,7 @@ _LIVE_THREAD_JS = r"""(arg) => {
     root_count: windowRoots.length,
     can_load_more: canLoadMore,
     bounded_window_verified: boundedWindowVerified,
+    platform_event: chatCreatedOnly ? 'empty_chat_created' : '',
     coverage_failure_codes: coverageFailureCodes,
     messages,
   };
@@ -679,6 +720,7 @@ class LiveCDPReader:
         self.last_scan_stats: dict[str, int] = {}
         self._row_signatures: dict[str, str] = {}
         self.force_chat_ids: set[str] = set()
+        self.force_chat_listing_ids: dict[str, str] = {}
         self.scan_all_routes = False
         self._baseline_established = False
 
@@ -950,6 +992,11 @@ class LiveCDPReader:
                     }:
                         raise ReconRequired("The selected conversation header does not match its exact listing route.")
                     chat = normalize_live_thread(snapshot)
+                    chat = replace(
+                        chat,
+                        preview_at=str(row.get("date") or ""),
+                        preview_read_state=(row.get("read") == "false"),
+                    )
                     results[row["id"]] = chat
                     if self.chat_handler is not None:
                         await self.chat_handler(page, chat, listing)
@@ -991,6 +1038,61 @@ class LiveCDPReader:
                         except PlaywrightError:
                             raise ReconRequired("Could not return to the verified inbox after reading a conversation.") from None
             break
+
+        # A due follow-up can belong to a chat outside Avito's currently
+        # rendered list window. Read that exact verified channel route directly
+        # in a temporary page, then recheck its listing header and full bounded
+        # message window before handing it to the sender.
+        missing_forced_ids = self.force_chat_ids - set(results)
+        for chat_id in sorted(missing_forced_ids):
+            if len(attempted_dialog_ids) >= self.max_dialogs:
+                row_budget_reached = True
+                break
+            listing_id = self.force_chat_listing_ids.get(chat_id)
+            listing = self.listings.get(listing_id) if listing_id else None
+            if listing is None or listing.id != listing_id or not listing.enabled:
+                continue
+            attempted_dialog_ids.add(chat_id)
+            routed_any = True
+            target_page = await page.context.new_page()
+            try:
+                target_url = (
+                    "https://www.avito.ru/profile/messenger/channel/"
+                    + quote(chat_id, safe="~._-")
+                )
+                await target_page.goto(
+                    target_url, wait_until="domcontentloaded", timeout=15000
+                )
+                await target_page.wait_for_function(
+                    "location.origin === 'https://www.avito.ru' && "
+                    "location.pathname.startsWith('/profile/messenger/channel/') && "
+                    "!!document.querySelector('[data-marker=\"messagesHistory/list\"]')",
+                    timeout=15000,
+                )
+                snapshot = await self._thread_snapshot(target_page, listing.id)
+                from .dialog_routing import normalize_listing_title
+                if normalize_listing_title(snapshot.get("listing_title", "")) not in {
+                    normalize_listing_title(title) for title in (listing.name, *listing.aliases)
+                }:
+                    raise ReconRequired(
+                        "The forced conversation header does not match its verified listing route."
+                    )
+                chat = normalize_live_thread(snapshot)
+                if chat.chat_id != chat_id or chat.listing_id != listing.id:
+                    raise ReconRequired("The forced conversation identity changed during its read.")
+                results[chat_id] = chat
+                if self.chat_handler is not None:
+                    await self.chat_handler(target_page, chat, listing)
+            except ReconRequired as exc:
+                unverified_threads += 1
+                reason = str(exc)
+                unverified_reasons[reason] = unverified_reasons.get(reason, 0) + 1
+            except PlaywrightError:
+                raise ReconRequired(
+                    "A due conversation failed during exact-route reading; no partial messages were returned."
+                ) from None
+            finally:
+                await target_page.close()
 
         self._baseline_established = True
 

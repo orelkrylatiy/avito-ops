@@ -45,7 +45,7 @@
     "automation": {
       "follow_up": {
         "enabled": false,
-        "delay_minutes": 10,
+        "delay_minutes": 1440,
         "max_attempts": 1
       }
     }
@@ -61,5 +61,5 @@
       "content": "Je skúšobná hodina bezplatná?"
     }
   ],
-  "mock_output": "Да, пробное занятие бесплатное."
+  "mock_output": "Здравствуйте! Да, пробное занятие бесплатное."
 }

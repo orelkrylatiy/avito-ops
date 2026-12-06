@@ -6,7 +6,7 @@
     "facts": {"subject": "словацкий язык", "teacher": "Анна (вымышленный пример)"},
     "business_rules": ["Не называть цены и не обещать свободное время"],
     "voice_examples": ["Здравствуйте! Рада помочь с занятиями."],
-    "automation": {"follow_up": {"enabled": true, "delay_minutes": 10}}
+    "automation": {"follow_up": {"enabled": true, "delay_minutes": 1440}}
   },
   "conversation": [
     {"role": "user", "content": "Dobrý deň, mám záujem o slovenčinu."},

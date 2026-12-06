@@ -238,11 +238,6 @@ async def execute(args: argparse.Namespace) -> None:
             async def recover_browser() -> None:
                 while True:
                     try:
-                        verify_configured_chrome_profile(
-                            os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
-                            os.environ.get("AVITO_CHROME_PROFILE_DIRECTORY", "Default"),
-                            cdp_url,
-                        )
                         await ensure_messenger_open(
                             cdp_url,
                             os.environ.get("AVITO_CHROME_USER_DATA_DIR"),
@@ -291,11 +286,13 @@ async def execute(args: argparse.Namespace) -> None:
                     process_existing_unanswered=args.process_existing_unanswered,
                 )
                 reader.chat_handler = handler
-                reader.force_chat_ids = {
-                    str(item["chat_id"])
-                    for item in store.due_followup_candidates(
-                        now=datetime.now(UTC), listings=listings
-                    )
+                due_followups = store.due_followup_candidates(
+                    now=datetime.now(UTC), listings=listings
+                )
+                reader.force_chat_ids = {str(item["chat_id"]) for item in due_followups}
+                reader.force_chat_listing_ids = {
+                    str(item["chat_id"]): str(item["listing_id"])
+                    for item in due_followups
                 }
                 # Telegram commands and acknowledgements must keep working even
                 # when no Avito conversation currently matches an enabled route.

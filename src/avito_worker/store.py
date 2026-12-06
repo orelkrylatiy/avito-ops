@@ -141,6 +141,22 @@ CREATE TABLE IF NOT EXISTS autonomous_outbox (
     UNIQUE(chat_id,source_message_id,kind),
     FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
 );
+CREATE TABLE IF NOT EXISTS chat_welcome_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL UNIQUE REFERENCES chats(chat_id),
+    listing_id TEXT NOT NULL,
+    trigger_kind TEXT NOT NULL CHECK(trigger_kind='empty_chat_created'),
+    body TEXT NOT NULL,
+    body_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','unknown','cancelled')),
+    created_at_utc TEXT NOT NULL,
+    attempted_at_utc TEXT,
+    confirmed_at_utc TEXT,
+    sent_message_id TEXT
+);
+CREATE TRIGGER IF NOT EXISTS chat_welcome_outbox_immutable_body
+BEFORE UPDATE OF body, body_sha256, trigger_kind ON chat_welcome_outbox
+BEGIN SELECT RAISE(ABORT, 'welcome outbox body is immutable'); END;
 CREATE TABLE IF NOT EXISTS conversation_followup_attempts (
     chat_id TEXT PRIMARY KEY,
     source_message_id TEXT NOT NULL,
@@ -324,6 +340,7 @@ class Store:
             self.db.execute("UPDATE followup_outbox SET status='unknown' WHERE status='sending'")
             self.db.execute("UPDATE test_send_attempts SET status='unknown' WHERE status='sending'")
             self.db.execute("UPDATE autonomous_outbox SET status='unknown' WHERE status='sending'")
+            self.db.execute("UPDATE chat_welcome_outbox SET status='unknown' WHERE status='sending'")
             self.db.execute(
                 "UPDATE conversation_followup_attempts SET status='unknown' WHERE status='sending'"
             )
@@ -433,11 +450,15 @@ class Store:
 
     def plan_followup(self, *, chat_id: str, listing, outbound_message_id: str,
                       history_complete: bool, latest_message_id: str,
-                      eligible: bool) -> bool:
+                      eligible: bool, delay_minutes: int | None = None) -> bool:
         """Persist a plan after the caller verifies history, opt-out and eligibility."""
         from .followup import schedule_followup
 
         if not listing.enabled or not listing.follow_up_enabled or history_complete is not True or eligible is not True:
+            return False
+        if delay_minutes is None:
+            delay_minutes = listing.follow_up_delay_minutes
+        if type(delay_minutes) is not int or delay_minutes < 0:
             return False
         if not outbound_message_id or outbound_message_id != latest_message_id:
             return False
@@ -476,7 +497,7 @@ class Store:
                 return False
             try:
                 sent_at = datetime.fromisoformat(row[0])
-                due = schedule_followup(sent_at, listing.follow_up_delay_minutes,
+                due = schedule_followup(sent_at, delay_minutes,
                                         timezone=listing.quiet_hours_timezone,
                                         quiet_start=listing.quiet_hours_start,
                                         quiet_end=listing.quiet_hours_end,
@@ -563,21 +584,25 @@ class Store:
             ]
             plan = engine.plan_followup(listing, state, conversation)
             if not plan.allowed:
-                last_inbound = max(
-                    (index for index, (role, _) in enumerate(conversation) if role == "user"),
-                    default=-1,
-                )
-                seller_messages_after_inbound = sum(
-                    role == "assistant"
-                    for role, _ in conversation[last_inbound + 1:]
-                )
-                if plan.block_reason == "followup_already_attempted" and seller_messages_after_inbound > 1:
+                consecutive_seller_messages = 0
+                prior_followup = False
+                for role, _ in conversation:
+                    if role == "assistant":
+                        consecutive_seller_messages += 1
+                        prior_followup = prior_followup or consecutive_seller_messages > 1
+                    else:
+                        consecutive_seller_messages = 0
+                if plan.block_reason == "followup_already_attempted" and prior_followup:
                     self.record_historical_followup_attempt(
                         chat_id=chat.chat_id,
                         source_message_id=outbound.message_id,
                     )
                     self.finish_followup_plan(chat.chat_id, outbound.message_id)
                 continue
+            delay_minutes = (
+                15 if engine.is_price_answer_waiting_for_reply(listing, state, conversation)
+                else listing.follow_up_delay_minutes
+            )
             if self.plan_followup(
                 chat_id=chat.chat_id,
                 listing=listing,
@@ -585,6 +610,7 @@ class Store:
                 history_complete=True,
                 latest_message_id=outbound.message_id,
                 eligible=True,
+                delay_minutes=delay_minutes,
             ):
                 planned += 1
         return planned
@@ -779,6 +805,62 @@ class Store:
         if item["body_sha256"] != digest:
             raise RuntimeError("an existing outbox body differs for this source message")
         return item
+
+    def reserve_chat_welcome(self, *, chat_id: str, listing_id: str, body: str) -> dict[str, object]:
+        """Reserve one welcome for a verified Avito-created empty chat."""
+        import hashlib
+
+        if not chat_id or not listing_id or not body.strip() or len(body) > 2000:
+            raise ValueError("invalid chat welcome candidate")
+        chat = self.db.execute(
+            "SELECT listing_id FROM chats WHERE chat_id=?", (chat_id,)
+        ).fetchone()
+        if not chat or chat[0] != listing_id:
+            raise ValueError("chat welcome route does not match stored chat")
+        if self.db.execute(
+            "SELECT 1 FROM messages WHERE chat_id=? LIMIT 1", (chat_id,)
+        ).fetchone():
+            raise ValueError("chat welcome is only valid before any conversation message")
+        digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO chat_welcome_outbox"
+                "(chat_id,listing_id,trigger_kind,body,body_sha256,status,created_at_utc) "
+                "VALUES(?,?,'empty_chat_created',?,?,'pending',?)",
+                (chat_id, listing_id, body, digest, utc_now()),
+            )
+        row = self.db.execute(
+            "SELECT id,chat_id,listing_id,trigger_kind,body,body_sha256,status "
+            "FROM chat_welcome_outbox WHERE chat_id=?", (chat_id,)
+        ).fetchone()
+        if not row:
+            raise RuntimeError("chat welcome reservation was not persisted")
+        keys = ("id", "chat_id", "listing_id", "trigger_kind", "body", "body_sha256", "status")
+        item = dict(zip(keys, row))
+        if item["listing_id"] != listing_id or item["body_sha256"] != digest:
+            raise RuntimeError("an existing chat welcome differs from the verified route or body")
+        return item
+
+    def begin_chat_welcome(self, item_id: int) -> bool:
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE chat_welcome_outbox SET status='sending',attempted_at_utc=? "
+                "WHERE id=? AND status='pending'",
+                (utc_now(), item_id),
+            )
+            return cursor.rowcount == 1
+
+    def finish_chat_welcome(
+        self, item_id: int, *, confirmed: bool, sent_message_id: str | None = None,
+    ) -> bool:
+        status = "sent" if confirmed else "unknown"
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE chat_welcome_outbox SET status=?,confirmed_at_utc=?,sent_message_id=? "
+                "WHERE id=? AND status='sending'",
+                (status, utc_now() if confirmed else None, sent_message_id, item_id),
+            )
+            return cursor.rowcount == 1
 
     def begin_autonomous_send(self, item_id: int) -> bool:
         now = utc_now()

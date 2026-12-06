@@ -179,10 +179,10 @@ The dynamic packet combines the listing's approved facts and offer with trusted 
 
 For the enabled Slovak persona, the first substantive reply asks about the
 customer's goal when it is not already clear and requests the customer's own
-Telegram username. A first direct price question gets an explanation that the
-price depends on goal and lesson volume and a Telegram handoff; a repeated direct
-price question may receive the configured exact price. Telegram is not combined
-with a scheduling request.
+Telegram username. A direct price question gets the configured exact price.
+After an unanswered individual-price quote, the one scheduled follow-up may
+offer a configured pair rate; that offer is kept out of other replies. Telegram
+is not combined with a scheduling request.
 
 For a redacted example of the exact request structure prepared from a live,
 verified conversation (without calling the provider), see the live run report.

@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .autonomous_sender import send_autonomous_message
 from .guards import OperationBlocked, ReconRequired
@@ -42,6 +43,34 @@ def make_chat_handler(
             return
         latest = None
         try:
+            if chat.platform_event == "empty_chat_created":
+                store.ingest([chat])
+                if not _fresh_empty_chat_welcome(chat, listing) or not listing.chat_created_welcome:
+                    counts["skipped"] += 1
+                    return
+                existing = store.reserve_chat_welcome(
+                    chat_id=chat.chat_id,
+                    listing_id=listing.id,
+                    body=listing.chat_created_welcome,
+                )
+                if existing["status"] != "pending":
+                    counts["skipped"] += 1
+                    return
+                result = await send_autonomous_message(
+                    page=page,
+                    store=store,
+                    chat=chat,
+                    source_message_id="",
+                    source_direction="system",
+                    kind="chat_welcome",
+                    body=listing.chat_created_welcome,
+                    expected_account_name=expected_account_name,
+                )
+                if result.get("status") == "sent":
+                    counts["replies_sent"] += 1
+                else:
+                    counts["skipped"] += 1
+                return
             # Repeated snapshots are expected. The stable source timestamp
             # below excludes historical events, while the durable outbox makes
             # retries safe after provider failures and prevents a second send.
@@ -146,6 +175,11 @@ def make_chat_handler(
                 kind=kind,
                 body=body,
                 expected_account_name=expected_account_name,
+                allowed_contact_handle=(
+                    listing.offer.share_on_request_handle
+                    if kind == "reply" and plan.action == "share_teacher_contact"
+                    else None
+                ),
             )
             if kind == "followup":
                 store.finish_followup_plan(chat.chat_id, source_id)
@@ -193,6 +227,23 @@ def make_chat_handler(
                     store.finish_followup_plan(chat.chat_id, latest.message_id)
 
     return handle, counts
+
+
+def _fresh_empty_chat_welcome(chat, listing) -> bool:
+    """Use the verified row timestamp to avoid greetings on historical chats."""
+    # Opening the dialog during our own verification can flip the inbox row to
+    # read. The exact platform event and a fresh timestamp remain the guards.
+    if chat.preview_read_state is None or not chat.preview_at:
+        return False
+    try:
+        observed = datetime.fromisoformat(chat.preview_at.replace("Z", "+00:00"))
+        zone = ZoneInfo(listing.timezone)
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=zone)
+        age = datetime.now(zone) - observed.astimezone(zone)
+    except (TypeError, ValueError, KeyError):
+        return False
+    return timedelta(0) <= age <= timedelta(hours=6)
 
 
 def _load_humanizer_environment() -> None:

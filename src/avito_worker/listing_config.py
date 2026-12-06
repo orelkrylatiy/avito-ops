@@ -19,6 +19,8 @@ class Offer:
     price_unit: str | None = None
     price_policy: str = "on_request"
     counteroffer_price_rub: int | None = None
+    pair_price_rub: int | None = None
+    pair_price_unit: str | None = None
     trial_available: bool | None = None
     trial_free: bool | None = None
     trial_duration_minutes: int | None = None
@@ -26,6 +28,8 @@ class Offer:
     contact_policy: str = "none"
     contact_channel: str | None = None
     contact_handle: str | None = None
+    share_on_request_channel: str | None = None
+    share_on_request_handle: str | None = None
 
 
 @dataclass(frozen=True)
@@ -44,8 +48,9 @@ class Listing:
     facts: dict = field(default_factory=dict)
     business_rules: tuple[str, ...] = ()
     voice_examples: tuple[str, ...] = ()
+    pair_price_followup_template: str | None = None
     follow_up_enabled: bool = False
-    follow_up_delay_minutes: int = 10
+    follow_up_delay_minutes: int = 1440
     quiet_hours_enabled: bool = True
     quiet_hours_start: time = time(22)
     quiet_hours_end: time = time(9)
@@ -56,6 +61,7 @@ class Listing:
     voice_avoid: tuple[str, ...] = ()
     persona_id: str = ""
     persona_instructions: str = ""
+    chat_created_welcome: str | None = None
 
 
 def _optional_text(value, field_name: str) -> str | None:
@@ -87,6 +93,7 @@ def _parse_offer(raw, facts: dict) -> Offer:
         raise ValueError("invalid offer")
     allowed = {
         "price_rub", "price_unit", "price_policy", "counteroffer_price_rub",
+        "pair_price_rub", "pair_price_unit",
         "trial", "platform", "contact",
     }
     if set(raw) - allowed:
@@ -99,6 +106,8 @@ def _parse_offer(raw, facts: dict) -> Offer:
     counteroffer = _optional_positive_int(
         raw.get("counteroffer_price_rub"), "counteroffer price"
     )
+    pair_price = _optional_positive_int(raw.get("pair_price_rub"), "pair price")
+    pair_unit = _optional_text(raw.get("pair_price_unit"), "pair price unit")
     known_price = price
     if known_price is None and type(facts.get("price_rub")) is int:
         known_price = facts["price_rub"]
@@ -106,6 +115,12 @@ def _parse_offer(raw, facts: dict) -> Offer:
         known_price is None or counteroffer >= known_price
     ):
         raise ValueError("counteroffer must be lower than a configured price")
+    if (pair_price is None) != (pair_unit is None):
+        raise ValueError("pair price and unit must be configured together")
+    if pair_price is not None and (
+        known_price is None or pair_price >= known_price
+    ):
+        raise ValueError("pair price must be lower than a configured individual price")
 
     trial = raw.get("trial", {})
     if not isinstance(trial, dict) or set(trial) - {"available", "free", "duration_minutes"}:
@@ -124,13 +139,20 @@ def _parse_offer(raw, facts: dict) -> Offer:
 
     platform = _optional_text(raw.get("platform"), "offer platform")
     contact = raw.get("contact", {})
-    if not isinstance(contact, dict) or set(contact) - {"policy", "channel", "handle"}:
+    if not isinstance(contact, dict) or set(contact) - {"policy", "channel", "handle", "share_on_request"}:
         raise ValueError("invalid contact policy")
     contact_policy = contact.get("policy", "none")
     if not isinstance(contact_policy, str) or contact_policy not in {"none", "ask_client", "share_configured"}:
         raise ValueError("invalid contact policy")
     contact_channel = _optional_text(contact.get("channel"), "contact channel")
     contact_handle = _optional_text(contact.get("handle"), "contact handle")
+    share = contact.get("share_on_request", {})
+    if not isinstance(share, dict) or set(share) - {"channel", "handle"}:
+        raise ValueError("invalid share-on-request contact")
+    share_channel = _optional_text(share.get("channel"), "share-on-request channel")
+    share_handle = _optional_text(share.get("handle"), "share-on-request handle")
+    if bool(share_channel) != bool(share_handle):
+        raise ValueError("share-on-request contact requires both channel and handle")
     if contact_policy == "ask_client" and not contact_channel:
         raise ValueError("ask_client contact policy requires a channel")
     if contact_policy == "share_configured" and not (contact_channel and contact_handle):
@@ -143,6 +165,8 @@ def _parse_offer(raw, facts: dict) -> Offer:
         price_unit=unit,
         price_policy=policy,
         counteroffer_price_rub=counteroffer,
+        pair_price_rub=pair_price,
+        pair_price_unit=pair_unit,
         trial_available=trial_available,
         trial_free=trial_free,
         trial_duration_minutes=trial_duration,
@@ -150,6 +174,8 @@ def _parse_offer(raw, facts: dict) -> Offer:
         contact_policy=contact_policy,
         contact_channel=contact_channel,
         contact_handle=contact_handle,
+        share_on_request_channel=share_channel,
+        share_on_request_handle=share_handle,
     )
 
 
@@ -173,7 +199,7 @@ def _parse_automation(raw) -> tuple[bool, int, bool, time, time, str]:
     }:
         raise ValueError("invalid follow-up settings")
     enabled = follow.get("enabled", False)
-    delay = follow.get("delay_minutes", 10)
+    delay = follow.get("delay_minutes", 1440)
     if type(enabled) is not bool or type(delay) is not int or delay < 0:
         raise ValueError("invalid follow-up settings")
     if type(follow.get("max_attempts", 1)) is not int or follow.get("max_attempts", 1) != 1:
@@ -212,7 +238,8 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
     allowed = {
         "schema_version", "id", "language", "humanizer_profile", "domain",
         "facts", "offer", "business_rules", "persona_instructions", "voice",
-        "voice_examples", "automation",
+        "voice_examples", "automation", "pair_price_followup_template",
+        "chat_created_welcome",
     }
     if (
         not isinstance(raw, dict)
@@ -233,8 +260,30 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
     instructions = raw.get("persona_instructions", "")
     if not isinstance(instructions, str):
         raise ValueError(f"invalid persona instructions: {expected_id}")
+    pair_template = raw.get("pair_price_followup_template")
+    if pair_template is not None and (
+        not isinstance(pair_template, str)
+        or not pair_template.strip()
+        or set(re.findall(r"\{([^{}]+)\}", pair_template))
+        - {"pair_price_rub", "pair_price_unit"}
+    ):
+        raise ValueError(f"invalid pair price follow-up template: {expected_id}")
+    if pair_template is not None and (
+        re.search(r"\{pair_price_rub\}", pair_template) is None
+        or re.search(r"\{pair_price_unit\}", pair_template) is None
+    ):
+        raise ValueError(f"pair price placeholders are required: {expected_id}")
     voice_description, voice_prefer, voice_avoid = _parse_voice(raw.get("voice", {}))
     offer = _parse_offer(raw.get("offer", {}), facts)
+    if pair_template is not None and (
+        offer.pair_price_rub is None or offer.pair_price_unit is None
+    ):
+        raise ValueError(f"pair price follow-up requires a configured pair offer: {expected_id}")
+    chat_created_welcome = raw.get("chat_created_welcome")
+    if chat_created_welcome is not None and (
+        not isinstance(chat_created_welcome, str) or not chat_created_welcome.strip()
+    ):
+        raise ValueError(f"invalid chat-created welcome: {expected_id}")
     follow_enabled, follow_delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
         _parse_automation(raw.get("automation", {}))
     )
@@ -251,6 +300,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         facts=facts,
         business_rules=rules,
         voice_examples=examples,
+        pair_price_followup_template=(pair_template.strip() if pair_template else None),
         follow_up_enabled=follow_enabled,
         follow_up_delay_minutes=follow_delay,
         quiet_hours_enabled=quiet_enabled,
@@ -263,6 +313,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         voice_avoid=voice_avoid,
         persona_id=expected_id,
         persona_instructions=instructions.strip(),
+        chat_created_welcome=chat_created_welcome.strip() if chat_created_welcome else None,
     )
 
 
