@@ -29,7 +29,7 @@ class GeneratedMessageGuardTests(unittest.TestCase):
                 "Будем готовиться к словацкому для учебы, это хорошая цель.", request,
             )
 
-        proposal = "завтра, 7 декабря в 16:00 по Москве"
+        proposal = "завтра, 7 декабря в 16:00 по мск"
         request = SimpleNamespace(
             context={
                 "sales_decision": {"action": "offer_trial"},

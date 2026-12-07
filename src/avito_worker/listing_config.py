@@ -305,7 +305,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         placeholders = set(re.findall(r"\{([^{}]+)\}", trial_template))
         try:
             trial_template.format(
-                trial_slot="завтра, 8 декабря в 16:00 по Москве",
+                trial_slot="завтра, 8 декабря в 16:00 по мск",
                 trial_wording="бесплатное пробное занятие",
             )
         except (IndexError, KeyError, ValueError) as exc:

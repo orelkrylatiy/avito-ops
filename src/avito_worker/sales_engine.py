@@ -38,6 +38,7 @@ def _trial_proposal(
     start = schedule.weekends_start if weekend else schedule.weekdays_start
     end = schedule.weekends_end if weekend else schedule.weekdays_end
     offered = "\n".join(text for role, text in conversation if role == "assistant")
+    offered = re.sub(r"\bпо\s+(?:москве|мск)\b", "по мск", offered, flags=re.I)
     if preferred_time:
         try:
             preference = time.fromisoformat(preferred_time)
@@ -49,14 +50,14 @@ def _trial_proposal(
         if not start <= candidate < end:
             continue
         date_text = f"{tomorrow.day} {_MONTHS_RU[tomorrow.month - 1]}"
-        label = f"завтра, {date_text} в {candidate.strftime('%H:%M')} по Москве"
+        label = f"завтра, {date_text} в {candidate.strftime('%H:%M')} по мск"
         if label.casefold() in offered.casefold():
             continue
         return {
             "label": label,
             "date": tomorrow.isoformat(),
             "time": candidate.strftime("%H:%M"),
-            "window": f"{start.strftime('%H:%M')}–{end.strftime('%H:%M')} МСК",
+            "window": f"{start.strftime('%H:%M')}–{end.strftime('%H:%M')} по мск",
             "timezone": schedule.timezone,
         }
     return None
@@ -87,7 +88,7 @@ def _trial_slot_from_pair(assistant_text: str, user_text: str, listing: Listing,
     tomorrow = current.date() + timedelta(days=1)
     match = re.search(
         r"завтра,\s*(\d{1,2})\s+(" + "|".join(_MONTHS_RU)
-        + r")\s+в\s+(\d{2}:\d{2})\s+по\s+москве",
+        + r")\s+в\s+(\d{2}:\d{2})\s+по\s+(?:москве|мск)",
         assistant_text,
         re.I,
     )
@@ -103,7 +104,7 @@ def _trial_slot_from_pair(assistant_text: str, user_text: str, listing: Listing,
     options = schedule.weekends_proposals if weekend else schedule.weekdays_proposals
     if proposed not in options:
         return None
-    return f"завтра, {tomorrow.day} {_MONTHS_RU[tomorrow.month - 1]} в {match[3]} по Москве"
+    return f"завтра, {tomorrow.day} {_MONTHS_RU[tomorrow.month - 1]} в {match[3]} по мск"
 
 
 def _quoted_price_in_text(text: str, price: int | None) -> bool:
@@ -784,7 +785,7 @@ class SalesEngine:
         if action in {"coordinate_time", "move_to_scheduling", "offer_trial"}:
             rules.append(
                 "В этом сообщении только один следующий шаг: обсуждай пробное занятие "
-                "или удобный интервал по Москве. Не проси внешний контакт "
+                "или удобный интервал по мск. Не проси внешний контакт "
                 "в том же сообщении."
             )
         if action == "confirm_trial_price":
@@ -987,7 +988,7 @@ class SalesEngine:
                 f"Для записи на завтра подтверждено окно {listing.next_day_availability}. "
                 "Если клиент спрашивает, можно ли провести занятие завтра, отвечай утвердительно, "
                 "предложи выбрать время внутри этого окна и подтверди только выбранное время внутри окна. "
-                "Не предлагай время вне окна. Например: «Да, можем) Завтра могу с 14:00 до 19:00 по Москве. Какое время тебе удобнее?»"
+                "Не предлагай время вне окна. Например: «Да, можем) Завтра могу с 14:00 до 19:00 по мск. Какое время тебе удобнее?»"
             )
         else:
             rules.append(

@@ -60,7 +60,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         state = SalesRuntimeContext(
             price_rub=987,
             availability_status="available",
-            available_slots=("вторник 18:00 по Москве", "четверг 19:00 по Москве"),
+            available_slots=("вторник 18:00 по мск", "четверг 19:00 по мск"),
             client_timezone="Europe/Moscow",
             platform="Google Meet",
             client_goal="поступление в примерную страну",
@@ -75,7 +75,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.context["offer"]["price_rub"], 987)
         self.assertEqual(
             plan.context["conversation_state"]["available_slots"],
-            ["вторник 18:00 по Москве", "четверг 19:00 по Москве"],
+            ["вторник 18:00 по мск", "четверг 19:00 по мск"],
         )
         self.assertEqual(plan.context["client_timezone"], "Europe/Moscow")
         self.assertEqual(plan.context["listing_timezone"], "Europe/Moscow")
@@ -111,7 +111,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             listing,
             SalesRuntimeContext(
                 availability_status="available",
-                available_slots=("вторник 18:00 по Москве",),
+                available_slots=("вторник 18:00 по мск",),
                 stage="scheduling",
             ),
         )
@@ -318,11 +318,11 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.action, "offer_trial")
         self.assertEqual(
             plan.context["trial_proposal"]["label"],
-            "завтра, 7 декабря в 16:00 по Москве",
+            "завтра, 7 декабря в 16:00 по мск",
         )
         self.assertEqual(
             plan.context["availability"]["proposed_slots"],
-            ["завтра, 7 декабря в 16:00 по Москве"],
+            ["завтра, 7 декабря в 16:00 по мск"],
         )
         request = build_humanizer_request(
             self.listing(trial_schedule=self.trial_schedule()),
@@ -331,7 +331,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         response = (
             "Здравствуйте! Давайте поставим бесплатное пробное занятие завтра, "
-            "7 декабря в 16:00 по Москве. Вам удобно?"
+            "7 декабря в 16:00 по мск. Вам удобно?"
         )
         from humanizer_framework.grounding import validate_grounding
         from avito_worker.humanizer import _validate_action_copy
@@ -342,7 +342,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("Не копируй, не цитируй и не пересказывай формулировку", rules)
         self.assertIn("коротко и доброжелательно", rules)
         self.assertIn(
-            "Давайте поставим бесплатное пробное занятие завтра, 7 декабря в 16:00 по Москве",
+            "Давайте поставим бесплатное пробное занятие завтра, 7 декабря в 16:00 по мск",
             rules,
         )
         self.assertIn("Не проси телефон или Telegram", rules)
@@ -390,7 +390,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(
             result,
             "Здравствуйте, давайте попробуем поставить бесплатное пробное занятие "
-            "завтра, 7 декабря в 16:00 по Москве. Вам удобно?",
+            "завтра, 7 декабря в 16:00 по мск. Вам удобно?",
         )
 
     def test_trial_confirmation_price_approval_then_contact_is_required(self):
@@ -404,10 +404,10 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(offer.action, "offer_trial")
         self.assertEqual(
             offer.context["trial_proposal"]["label"],
-            "завтра, 7 декабря в 16:00 по Москве",
+            "завтра, 7 декабря в 16:00 по мск",
         )
 
-        proposed = "Могу предложить бесплатное пробное завтра, 7 декабря в 16:00 по Москве. Подойдёт?"
+        proposed = "Могу предложить бесплатное пробное завтра, 7 декабря в 16:00 по мск. Подойдёт?"
         after_slot_confirmation = [
             *history, ("assistant", proposed), ("user", "Да, подходит"),
         ]
@@ -439,18 +439,18 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         plan = SalesEngine().plan_reply(
             listing,
             SalesRuntimeContext(),
-            latest_message="Удобно в 17:30 по Москве",
+            latest_message="Удобно в 17:30 по мск",
             conversation=[
                 ("user", "Для поступления в университет нужен словацкий."),
                 ("assistant", "Могу предложить пробное завтра."),
-                ("user", "Удобно в 17:30 по Москве"),
+                ("user", "Удобно в 17:30 по мск"),
             ],
             now=now,
         )
         self.assertEqual(plan.context["conversation_state"]["preferred_time"], "17:30")
         self.assertEqual(
             plan.context["trial_proposal"]["label"],
-            "завтра, 8 декабря в 18:00 по Москве",
+            "завтра, 8 декабря в 18:00 по мск",
         )
 
         after_plan = SalesEngine().plan_reply(
@@ -467,7 +467,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(after_plan.context["conversation_state"]["preferred_time"], "17:01")
         self.assertEqual(
             after_plan.context["trial_proposal"]["label"],
-            "завтра, 8 декабря в 18:00 по Москве",
+            "завтра, 8 декабря в 18:00 по мск",
         )
     def test_trial_proposal_uses_weekend_window_and_only_tomorrow(self):
         listing = self.listing(trial_schedule=self.trial_schedule())
@@ -478,7 +478,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         self.assertEqual(
             plan.context["trial_proposal"]["label"],
-            "завтра, 5 декабря в 14:00 по Москве",
+            "завтра, 5 декабря в 14:00 по мск",
         )
         rules = "\n".join(plan.business_rules)
         self.assertIn("Не предлагай сегодня или более поздние дни", rules)
@@ -872,7 +872,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             listing,
             SalesRuntimeContext(
                 availability_status="available",
-                available_slots=("суббота 11:00 по Москве",),
+                available_slots=("суббота 11:00 по мск",),
                 stage="discovery",
             ),
             conversation,
@@ -880,7 +880,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertTrue(plan.allowed)
         self.assertEqual(plan.action, "one_soft_followup")
         self.assertEqual(plan.message_type, "follow_up")
-        self.assertEqual(plan.context["conversation_state"]["available_slots"], ["суббота 11:00 по Москве"])
+        self.assertEqual(plan.context["conversation_state"]["available_slots"], ["суббота 11:00 по мск"])
         self.assertEqual(plan.objective, "one_soft_followup")
         self.assertIn("Общая стратегия продаж из приватной конфигурации", "\n".join(plan.business_rules))
 
