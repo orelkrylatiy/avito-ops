@@ -132,6 +132,78 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("coordinate_time", rendered)
         self.assertIn("только эти окна", rendered)
 
+    def test_invalid_format_generation_uses_the_approved_short_fallback(self):
+        listing = replace(
+            self.listing(),
+            facts={
+                "lesson_format_answer": (
+                    "Занятия проходят онлайн: работаем по учебникам и презентациям, "
+                    "много практикуем разговор"
+                ),
+            },
+        )
+
+        class InvalidResult:
+            valid = False
+
+            def __str__(self):
+                return ""
+
+        class InvalidFramework:
+            def __init__(self, **kwargs):
+                pass
+
+            def generate(self, _request):
+                return InvalidResult()
+
+        with patch("humanizer_framework.CommunicationFramework", InvalidFramework):
+            result = generate_chat_reply(
+                listing, [("user", "Как проходят занятия?")], provider=object(),
+            )
+        self.assertIn("занятия проходят онлайн", result)
+        self.assertIn("учебникам и презентациям", result)
+        self.assertEqual(result.count("?"), 1)
+        self.assertLessEqual(result.count("."), 1)
+
+    def test_invalid_group_price_generation_uses_only_configured_rates(self):
+        listing = replace(
+            self.listing(),
+            offer=replace(
+                self.listing().offer,
+                price_rub=2000,
+                price_unit="час",
+                pair_price_rub=1500,
+                pair_price_unit="час",
+                trial_free=True,
+            ),
+        )
+
+        class InvalidResult:
+            valid = False
+
+            def __str__(self):
+                return ""
+
+        class InvalidFramework:
+            def __init__(self, **kwargs):
+                pass
+
+            def generate(self, _request):
+                return InvalidResult()
+
+        with patch("humanizer_framework.CommunicationFramework", InvalidFramework):
+            result = generate_chat_reply(
+                listing,
+                [("user", "Сколько стоит курс в группе, одиночный с нуля до B1?")],
+                provider=object(),
+            )
+        self.assertIn("2 000 ₽ за час", result)
+        self.assertIn("1 500 ₽ за час", result)
+        self.assertIn("больше двух человек нужно уточнить", result)
+        self.assertIn("Пробное бесплатное", result)
+        self.assertEqual(result.count("?"), 1)
+        self.assertLessEqual(result.count("."), 1)
+
     def test_scheduling_reply_has_one_next_step_without_telegram_request(self):
         listing = self.listing(language="sk")
         plan = SalesEngine().plan_reply(

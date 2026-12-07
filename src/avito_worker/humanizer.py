@@ -216,6 +216,67 @@ def _trial_invitation_fallback(request) -> str | None:
     return body
 
 
+def _approved_sales_fallback(request) -> str | None:
+    """Use short owner-approved copy for common FAQs after generation fails."""
+    from .autonomous_sender import validate_generated_body
+    from .guards import OperationBlocked
+
+    context = getattr(request, "context", {}) or {}
+    decision = context.get("sales_decision", {})
+    action = decision.get("action")
+    history = getattr(request, "conversation", ())
+    latest = getattr(history[-1], "content", "") if history else ""
+    facts = context.get("approved_facts", {})
+    offer = context.get("offer", {})
+    body = None
+
+    if action in {"answer_and_discover_goal", "clarify_need"} and re.search(
+        r"(?:как|где)\s+(?:проход\w*|занима\w*)|формат\s+(?:заняти|урок)",
+        latest, re.I,
+    ):
+        answer = facts.get("lesson_format_answer") if isinstance(facts, dict) else None
+        if isinstance(answer, str) and answer.strip():
+            answer = answer.strip().rstrip(".!?… ")
+            answer = answer[0].lower() + answer[1:]
+            body = (
+                f"Здравствуйте, {answer}. "
+                "Для чего вы хотите изучать словацкий?"
+            )
+
+    if action == "answer_price_question" and re.search(
+        r"групп|пар\w*|вдво|вместе|нескольк", latest, re.I,
+    ):
+        price = offer.get("price_rub")
+        pair_price = offer.get("pair_price_rub")
+        price_unit = str(offer.get("price_unit") or "").strip()
+        pair_unit = str(offer.get("pair_price_unit") or "").strip()
+        if type(price) is int and price > 0 and type(pair_price) is int and pair_price > 0:
+            def label(amount: int, unit: str) -> str:
+                formatted = f"{amount:,}".replace(",", " ")
+                suffix = unit if unit.startswith("за ") else f"за {unit}" if unit else ""
+                unit_text = f" {suffix}" if suffix else ""
+                return f"{formatted} ₽{unit_text}"
+
+            trial = (
+                "Пробное бесплатное) "
+                if offer.get("trial_free") is True else ""
+            )
+            body = (
+                f"Здравствуйте, индивидуально — {label(price, price_unit)}, вдвоём — "
+                f"{label(pair_price, pair_unit)}; тариф для группы больше двух "
+                f"человек нужно уточнить. {trial}Сколько человек планирует заниматься?"
+            )
+
+    if body is None:
+        return None
+    validate_generated_body(body, kind="reply", language="ru")
+    _validate_no_long_echo(body, request)
+    _validate_action_copy(body, request)
+    if not _RUSSIAN_GREETING.match(body):
+        raise OperationBlocked("Configured sales fallback must begin with a Russian greeting")
+    return body
+
+
 def _validate_russian_or_retry(
     framework, request, body: str, *, kind: str, require_greeting: bool = False,
 ) -> str:
@@ -356,8 +417,17 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
         fallback = _trial_invitation_fallback(request)
         if fallback is not None:
             return fallback
+        fallback = _approved_sales_fallback(request)
+        if fallback is not None:
+            return fallback
         raise
     if not result.valid or not str(result).strip():
+        fallback = _trial_invitation_fallback(request)
+        if fallback is not None:
+            return fallback
+        fallback = _approved_sales_fallback(request)
+        if fallback is not None:
+            return fallback
         raise ValueError("Humanizer returned an invalid chat reply")
     require_greeting = any(
         "Начни ответ с короткого приветствия на русском языке." in rule
@@ -370,6 +440,9 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
         )
     except Exception:
         fallback = _trial_invitation_fallback(request)
+        if fallback is not None:
+            return fallback
+        fallback = _approved_sales_fallback(request)
         if fallback is not None:
             return fallback
         raise

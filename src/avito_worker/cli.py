@@ -246,7 +246,11 @@ async def execute(args: argparse.Namespace) -> None:
                         )
                         return
                     except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
-                        LOGGER.warning("browser_recovery_retry error_type=%s", type(exc).__name__)
+                        reason = str(exc) if isinstance(exc, (HumanRequired, ReconRequired)) else ""
+                        LOGGER.warning(
+                            "browser_recovery_retry error_type=%s reason=%s",
+                            type(exc).__name__, reason,
+                        )
                         await asyncio.sleep(args.interval)
 
             await with_telegram(recover_browser())
@@ -265,7 +269,11 @@ async def execute(args: argparse.Namespace) -> None:
                         baseline = await with_telegram(reader.read_chats())
                         break
                     except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
-                        LOGGER.warning("autonomous_bootstrap_retry error_type=%s", type(exc).__name__)
+                        reason = str(exc) if isinstance(exc, (HumanRequired, ReconRequired)) else ""
+                        LOGGER.warning(
+                            "autonomous_bootstrap_retry error_type=%s reason=%s",
+                            type(exc).__name__, reason,
+                        )
                         await with_telegram(recover_browser())
                         await telegram_aware_sleep(args.interval)
                     finally:
@@ -304,7 +312,11 @@ async def execute(args: argparse.Namespace) -> None:
                     await with_telegram(reader.read_chats())
                 except (HumanRequired, ReconRequired, PlaywrightError, TimeoutError) as exc:
                     bot_status["browser_ok"] = False
-                    LOGGER.warning("autonomous_scan_retry error_type=%s", type(exc).__name__)
+                    reason = str(exc) if isinstance(exc, (HumanRequired, ReconRequired)) else ""
+                    LOGGER.warning(
+                        "autonomous_scan_retry error_type=%s reason=%s",
+                        type(exc).__name__, reason,
+                    )
                     send_pending_telegram_notifications(store, status=bot_status)
                     await with_telegram(recover_browser())
                     await telegram_aware_sleep(args.interval)
