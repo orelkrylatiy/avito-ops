@@ -229,6 +229,21 @@ def _approved_sales_fallback(request) -> str | None:
     facts = context.get("approved_facts", {})
     offer = context.get("offer", {})
     body = None
+    messages = [
+        (getattr(item, "role", None), getattr(item, "content", ""))
+        for item in history
+    ]
+    last_assistant = max(
+        (index for index, (role, _) in enumerate(messages) if role == "assistant"),
+        default=-1,
+    )
+    pending_user_text = [
+        text for role, text in messages[last_assistant + 1:] if role == "user"
+    ]
+    pending_price_question = any(
+        re.search(r"цен\w*|сто\w*|сколько\s+будет\s+стоят", text, re.I)
+        for text in pending_user_text
+    )
 
     if action in {"answer_and_discover_goal", "clarify_need"} and re.search(
         r"(?:как|где)\s+(?:проход\w*|занима\w*)|формат\s+(?:заняти|урок)",
@@ -241,6 +256,41 @@ def _approved_sales_fallback(request) -> str | None:
             body = (
                 f"Здравствуйте, {answer}. "
                 "Для чего вы хотите изучать словацкий?"
+            )
+
+    if (
+        action in {"answer_and_discover_goal", "clarify_need", "answer_price_question"}
+        and pending_price_question
+        and re.search(r"город|часов\w*\s+пояс|временн\w*\s+пояс|часов\w*\s+зон", latest, re.I)
+        and isinstance(facts, dict)
+    ):
+        location_answer = facts.get("location_timezone_answer")
+        price = offer.get("price_rub")
+        price_unit = str(offer.get("price_unit") or "").strip()
+        group_was_requested = any(
+            re.search(r"групп|пар\w*|вдво|вместе|нескольк", text, re.I)
+            for text in pending_user_text
+        )
+        pair_price = offer.get("pair_price_rub")
+        pair_unit = str(offer.get("pair_price_unit") or "").strip()
+        if (
+            isinstance(location_answer, str) and location_answer.strip()
+            and type(price) is int and price > 0
+        ):
+            def label(amount: int, unit: str) -> str:
+                formatted = f"{amount:,}".replace(",", " ")
+                suffix = unit if unit.startswith("за ") else f"за {unit}" if unit else ""
+                unit_text = f" {suffix}" if suffix else ""
+                return f"{formatted} ₽{unit_text}"
+
+            rate = f"индивидуально — {label(price, price_unit)}"
+            if group_was_requested and type(pair_price) is int and pair_price > 0:
+                rate += f", вдвоём — {label(pair_price, pair_unit)}"
+            body = (
+                f"Здравствуйте, {rate}; для группы больше двух человек цену "
+                "уточню. "
+                f"{location_answer.strip().rstrip('.!?… ')}; сколько человек "
+                "планирует заниматься?"
             )
 
     if action == "answer_price_question" and re.search(

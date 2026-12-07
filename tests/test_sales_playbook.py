@@ -204,6 +204,51 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(result.count("?"), 1)
         self.assertLessEqual(result.count("."), 1)
 
+    def test_timezone_followup_also_answers_unanswered_group_price(self):
+        listing = replace(
+            self.listing(),
+            facts={
+                "location_timezone_answer": (
+                    "Я живу в Словакии, пробные предлагаю по московскому времени, "
+                    "а точный город уточню отдельно"
+                ),
+            },
+            offer=replace(
+                self.listing().offer,
+                price_rub=2000,
+                price_unit="час",
+                pair_price_rub=1500,
+                pair_price_unit="час",
+            ),
+        )
+
+        class InvalidResult:
+            valid = False
+
+            def __str__(self):
+                return ""
+
+        class InvalidFramework:
+            def __init__(self, **kwargs):
+                pass
+
+            def generate(self, _request):
+                return InvalidResult()
+
+        history = [
+            ("user", "Сколько будет стоить курс в группе, одиночный с нуля до B1?"),
+            ("user", "И вы из какого города, какой часовой пояс?"),
+        ]
+        with patch("humanizer_framework.CommunicationFramework", InvalidFramework):
+            result = generate_chat_reply(listing, history, provider=object())
+        self.assertIn("2 000 ₽ за час", result)
+        self.assertIn("1 500 ₽ за час", result)
+        self.assertIn("живу в Словакии", result)
+        self.assertIn("московскому времени", result)
+        self.assertIn("точный город уточню отдельно", result)
+        self.assertEqual(result.count("?"), 1)
+        self.assertLessEqual(result.count("."), 1)
+
     def test_scheduling_reply_has_one_next_step_without_telegram_request(self):
         listing = self.listing(language="sk")
         plan = SalesEngine().plan_reply(

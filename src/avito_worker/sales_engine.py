@@ -432,6 +432,21 @@ class SalesEngine:
         )
 
         intent = self._detect_buyer_intent(latest_message or "")
+        if intent == "unknown" and conversation is not None and re.search(
+            r"город|часов\w*\s+пояс|временн\w*\s+пояс|часов\w*\s+зон",
+            latest_message or "", re.I,
+        ):
+            history = self._validate_history(conversation)
+            last_assistant = max(
+                (index for index, (role, _) in enumerate(history) if role == "assistant"),
+                default=-1,
+            )
+            pending_price = any(
+                role == "user" and self._detect_buyer_intent(text) == "price_question"
+                for role, text in history[last_assistant + 1:]
+            )
+            if pending_price:
+                intent = "price_question"
         client_shared_contact = bool(
             latest_message
             and (self._TELEGRAM_CONTACT.search(latest_message) or extract_contacts(latest_message))
