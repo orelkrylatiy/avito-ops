@@ -22,7 +22,10 @@ _MONTHS_RU = (
 )
 
 
-def _trial_proposal(listing: Listing, conversation, now: datetime | None):
+def _trial_proposal(
+    listing: Listing, conversation, now: datetime | None,
+    preferred_time: str | None = None,
+):
     """Choose an unused exact start time for tomorrow from the private schedule."""
     schedule = listing.trial_schedule
     if schedule is None:
@@ -35,6 +38,13 @@ def _trial_proposal(listing: Listing, conversation, now: datetime | None):
     start = schedule.weekends_start if weekend else schedule.weekdays_start
     end = schedule.weekends_end if weekend else schedule.weekdays_end
     offered = "\n".join(text for role, text in conversation if role == "assistant")
+    if preferred_time:
+        try:
+            preference = time.fromisoformat(preferred_time)
+        except ValueError:
+            preference = None
+        if preference is not None:
+            options = tuple(candidate for candidate in options if candidate >= preference)
     for candidate in options:
         if not start <= candidate < end:
             continue
@@ -505,7 +515,12 @@ class SalesEngine:
         objective = action
 
         proposal = (
-            _trial_proposal(listing, self._validate_history(conversation), now)
+            _trial_proposal(
+                listing,
+                self._validate_history(conversation),
+                now,
+                preferred_time=state.preferred_time,
+            )
             if conversation is not None and action in {"offer_trial", "coordinate_time"}
             else None
         )
@@ -1076,6 +1091,7 @@ class SalesEngine:
         """Recover trusted signals and conservatively detect a prior follow-up."""
         history = cls._validate_history(conversation)
         client_goal = state.client_goal
+        preferred_time = state.preferred_time
         price_question_answered = state.price_question_answered
         contact_requested = state.contact_requested
         contact_received = state.client_contact_received
@@ -1104,6 +1120,36 @@ class SalesEngine:
             if role == "user":
                 if client_goal is None and cls._GOAL_STATED.search(text):
                     client_goal = "stated in verified conversation history"
+                time_match = re.search(
+                    r"(?:(?P<relation>после|до|с)\s+(?P<after_hour>[01]?\d|2[0-3])"
+                    r"(?::(?P<after_minute>[0-5]\d))?|"
+                    r"(?:в|к)\s*(?P<marked_hour>[01]?\d|2[0-3])"
+                    r"(?::(?P<marked_minute>[0-5]\d))?|"
+                    r"(?P<bare_hour>[01]?\d|2[0-3]):(?P<bare_minute>[0-5]\d)"
+                    r"\s*по\s+москве)",
+                    text,
+                    re.I,
+                )
+                if time_match:
+                    hour = int(
+                        time_match.group("after_hour")
+                        or time_match.group("marked_hour")
+                        or time_match.group("bare_hour")
+                    )
+                    minute_text = (
+                        time_match.group("after_minute")
+                        or time_match.group("marked_minute")
+                        or time_match.group("bare_minute")
+                        or "00"
+                    )
+                    minute = int(minute_text)
+                    if time_match.group("relation") in {"после", "до"}:
+                        minute += 1
+                        if minute == 60:
+                            hour += 1
+                            minute = 0
+                    if hour < 24:
+                        preferred_time = f"{hour:02d}:{minute:02d}"
                 if cls._TELEGRAM_CONTACT.search(text) or extract_contacts(text):
                     contact_received = True
         stage = state.stage
@@ -1112,6 +1158,7 @@ class SalesEngine:
         return replace(
             state,
             client_goal=client_goal,
+            preferred_time=preferred_time,
             price_question_answered=price_question_answered,
             contact_requested=contact_requested,
             client_contact_received=contact_received,

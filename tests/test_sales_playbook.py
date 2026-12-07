@@ -413,6 +413,42 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(contact_request.action, "request_external_contact")
         self.assertIn("номер телефона или Telegram username", "\n".join(contact_request.business_rules))
 
+    def test_trial_proposal_respects_client_preferred_start_time(self):
+        listing = self.listing(trial_schedule=self.trial_schedule())
+        now = datetime(2026, 12, 7, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+        plan = SalesEngine().plan_reply(
+            listing,
+            SalesRuntimeContext(),
+            latest_message="Удобно в 17:30 по Москве",
+            conversation=[
+                ("user", "Для поступления в университет нужен словацкий."),
+                ("assistant", "Могу предложить пробное завтра."),
+                ("user", "Удобно в 17:30 по Москве"),
+            ],
+            now=now,
+        )
+        self.assertEqual(plan.context["conversation_state"]["preferred_time"], "17:30")
+        self.assertEqual(
+            plan.context["trial_proposal"]["label"],
+            "завтра, 8 декабря в 18:00 по Москве",
+        )
+
+        after_plan = SalesEngine().plan_reply(
+            listing,
+            SalesRuntimeContext(),
+            latest_message="Дочь очно учится до 17ч.",
+            conversation=[
+                ("user", "Для поступления в университет нужен словацкий."),
+                ("assistant", "Могу предложить пробное завтра."),
+                ("user", "Дочь очно учится до 17ч."),
+            ],
+            now=now,
+        )
+        self.assertEqual(after_plan.context["conversation_state"]["preferred_time"], "17:01")
+        self.assertEqual(
+            after_plan.context["trial_proposal"]["label"],
+            "завтра, 8 декабря в 18:00 по Москве",
+        )
     def test_trial_proposal_uses_weekend_window_and_only_tomorrow(self):
         listing = self.listing(trial_schedule=self.trial_schedule())
         now = datetime(2026, 12, 4, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
