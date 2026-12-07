@@ -897,13 +897,9 @@ class LiveCDPReader:
                 await browser.close()
 
     def _route_for_title(self, title: str):
-        from .dialog_routing import matching_listings_for_title
+        from .listing_config import route_listing_by_title
 
-        matches = matching_listings_for_title(self.listings, title)
-        if len(matches) != 1:
-            return None
-        listing = matches[0]
-        return listing if listing.enabled else None
+        return route_listing_by_title(self.listings, title)
 
     async def _read_routed_threads(self, page) -> list[Chat]:
         """Walk the virtualized inbox and open only exact enabled listing routes."""

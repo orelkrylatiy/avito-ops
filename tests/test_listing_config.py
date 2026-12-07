@@ -77,6 +77,28 @@ class ListingRoutingTests(unittest.TestCase):
         self.assertEqual(match_listing_title(listings, "Закрыто").id, "c")
         self.assertIsNone(route_listing_by_title(listings, "Закрыто"))
 
+    def test_duplicate_exact_title_routes_only_when_effective_settings_are_identical(self):
+        routes = [
+            {"id": "a", "name": "Словацкий язык с нуля", "aliases": [], "persona_id": "same", "enabled": True, "timezone": "Europe/Moscow"},
+            {"id": "b", "name": "Словацкий язык с нуля", "aliases": [], "persona_id": "same", "enabled": True, "timezone": "Europe/Moscow"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(
+                Path(directory), routes, {"same": self.persona("same")},
+            )
+            listings = load_listings(path, persona_dir=persona_dir)
+        self.assertEqual(len(matching_listings_for_title(listings, "Словацкий язык с нуля")), 2)
+        self.assertIsNone(match_listing_title(listings, "Словацкий язык с нуля"))
+        self.assertEqual(route_listing_by_title(listings, "Словацкий язык с нуля").id, "a")
+
+        routes[1]["timezone"] = "Europe/Paris"
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(
+                Path(directory), routes, {"same": self.persona("same")},
+            )
+            listings = load_listings(path, persona_dir=persona_dir)
+        self.assertIsNone(route_listing_by_title(listings, "Словацкий язык с нуля"))
+
     def test_shared_sales_playbook_is_loaded_from_private_path(self):
         routes = [{
             "id": "sk", "name": "Slovak", "persona_id": "slovak-tutor",

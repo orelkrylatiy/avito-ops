@@ -5,7 +5,7 @@ import json
 import os
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -559,7 +559,20 @@ def match_listing_title(listings: dict[str, Listing], title: str | None) -> List
     return matches[0] if len(matches) == 1 else None
 
 
+def match_effective_listing_title(
+    listings: dict[str, Listing], title: str | None,
+) -> Listing | None:
+    """Resolve duplicate exact titles only when their effective settings match."""
+    matches = matching_listings_for_title(listings, title)
+    if not matches:
+        return None
+    canonical = replace(matches[0], id="", name="", aliases=())
+    if any(replace(item, id="", name="", aliases=()) != canonical for item in matches[1:]):
+        return None
+    return min(matches, key=lambda item: item.id)
+
+
 def route_listing_by_title(listings: dict[str, Listing], title: str | None) -> Listing | None:
-    """Route only a unique title match whose listing is enabled."""
-    listing = match_listing_title(listings, title)
+    """Route a unique or behavior-identical exact-title match if enabled."""
+    listing = match_effective_listing_title(listings, title)
     return listing if listing and listing.enabled else None

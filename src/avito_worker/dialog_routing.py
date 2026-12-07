@@ -7,7 +7,11 @@ from urllib.parse import urlparse
 
 from .browser_session import local_cdp_playwright, verify_configured_chrome_profile
 from .guards import HumanRequired, ReconRequired, cdp_endpoint
-from .listing_config import matching_listings_for_title, normalize_listing_title
+from .listing_config import (
+    match_effective_listing_title,
+    matching_listings_for_title,
+    normalize_listing_title,
+)
 
 _CHANNEL_ROUTE = re.compile(r"^/profile/messenger/channel/([^/?#]+)/?$")
 
@@ -253,13 +257,14 @@ async def scan_dialog_listing_routes(
             # without an Avito title change. Re-resolve the trusted cached
             # header locally; no browser click is needed for that update.
             matches = matching_listings_for_title(listings, cached["display_title"])
-            if len(matches) > 1:
+            listing = match_effective_listing_title(listings, cached["display_title"])
+            if matches and listing is None:
                 listing_id, status = None, "ambiguous"
             elif not matches:
                 listing_id, status = None, "manual_review"
             else:
-                listing_id = matches[0].id
-                status = "matched" if matches[0].enabled else "disabled"
+                listing_id = listing.id
+                status = "matched" if listing.enabled else "disabled"
             if (cached["listing_id"], cached["status"]) != (listing_id, status):
                 store.save_channel_listing_route(
                     chat_id=row.channel_id, listing_id=listing_id,
@@ -302,7 +307,8 @@ async def scan_dialog_listing_routes(
             counts["manual_review"] += 1
             continue
         matches = matching_listings_for_title(listings, title)
-        if len(matches) > 1:
+        listing = match_effective_listing_title(listings, title)
+        if matches and listing is None:
             store.save_channel_listing_route(
                 chat_id=row.channel_id, listing_id=None,
                 display_title=title, status="ambiguous",
@@ -315,7 +321,6 @@ async def scan_dialog_listing_routes(
             )
             counts["manual_review"] += 1
         else:
-            listing = matches[0]
             status = "matched" if listing.enabled else "disabled"
             store.save_channel_listing_route(
                 chat_id=row.channel_id, listing_id=listing.id,

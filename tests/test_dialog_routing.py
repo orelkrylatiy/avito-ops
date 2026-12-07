@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from avito_worker.dialog_routing import (
@@ -140,6 +141,23 @@ class DialogRouteCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["ambiguous"], 1)
         self.assertEqual(self.store.channel_listing_route(row.channel_id)["status"], "ambiguous")
         self.assertIsNone(self.store.channel_listing_route(row.channel_id)["listing_id"])
+
+    async def test_duplicate_title_with_identical_effective_route_is_resolved(self):
+        duplicate = replace(
+            self.listing,
+            id="sk-copy",
+            name="Duplicate title",
+            aliases=("Словацкий язык с нуля",),
+        )
+        row = preview()
+        result = await scan_dialog_listing_routes(
+            store=self.store,
+            rows=[row],
+            listings={"sk": self.listing, "sk-copy": duplicate},
+            title_reader=FakeTitleReader({row.channel_id: row.item_title}),
+        )
+        self.assertEqual(result["routed"], 1)
+        self.assertEqual(self.store.channel_listing_route(row.channel_id)["listing_id"], "sk")
 
     async def test_missing_dialog_title_is_cached_for_manual_review(self):
         row = preview("no-title", "")
