@@ -5,7 +5,7 @@ import json
 import hashlib
 import re
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote, urlparse
@@ -20,6 +20,25 @@ _EMPTY_CHAT_CREATED_TEXT = re.compile(
     r"напишите первыми и ускорьте вашу сделку!?\s*$",
     re.IGNORECASE,
 )
+_RECENT_INBOUND_LOOKBACK = timedelta(hours=6)
+
+
+def _recent_read_inbound_preview(
+    *, date: str, read_state: str | None, sender: str, now: datetime | None = None,
+) -> bool:
+    """Recover a recently read inbound row after a worker restart."""
+    if read_state != "true" or sender != "unknown" or not date:
+        return False
+    try:
+        sent_at = datetime.fromisoformat(date.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    # Avito's list datetime is timezone-naive but matches the UTC timestamp
+    # exposed by the verified thread snapshot on the live account.
+    if sent_at.tzinfo is None:
+        sent_at = sent_at.replace(tzinfo=UTC)
+    age = (now or datetime.now(UTC)) - sent_at.astimezone(UTC)
+    return timedelta(0) <= age <= _RECENT_INBOUND_LOOKBACK
 
 _INSTALL_INBOX_OBSERVER_JS = r"""({topRows}) => {
   const root = document.querySelector('[data-marker="channels/list"]');
@@ -969,6 +988,14 @@ class LiveCDPReader:
                 if listing is None:
                     continue
                 eligible_row_ids.add(row["id"])
+                recent_read_inbound = (
+                    not self._baseline_established
+                    and _recent_read_inbound_preview(
+                        date=str(row.get("date") or ""),
+                        read_state=row.get("read"),
+                        sender=str(row.get("sender") or "unknown"),
+                    )
+                )
                 signature = _row_signature(row)
                 previous_signature = self._row_signatures.get(row["id"])
                 self._row_signatures[row["id"]] = signature
@@ -981,7 +1008,10 @@ class LiveCDPReader:
                 if not _row_needs_read(
                     signature=signature, previous_signature=previous_signature,
                     read_state=row.get("read"),
-                    forced=row["id"] in self.force_chat_ids or chat_created_preview,
+                    forced=(
+                        row["id"] in self.force_chat_ids
+                        or chat_created_preview or recent_read_inbound
+                    ),
                     scan_all=self.scan_all_routes,
                     establishing_baseline=not self._baseline_established,
                 ):
@@ -1000,7 +1030,10 @@ class LiveCDPReader:
                         str(row.get("preview") or ""),
                     )
                     continue
-                if (row["id"] in self.force_chat_ids or chat_created_preview) and row.get("read") != "false":
+                if (
+                    row["id"] in self.force_chat_ids or chat_created_preview
+                    or recent_read_inbound
+                ) and row.get("read") != "false":
                     changed_signals += 1
                 if row["id"] in attempted_dialog_ids:
                     continue

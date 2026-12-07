@@ -6,12 +6,14 @@ import stat
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from avito_worker.adapters import (
     FixtureReader, LiveCDPReader, _INSTALL_INBOX_OBSERVER_JS, _LIVE_THREAD_JS,
-    _apply_verified_chat_created_preview, _is_chat_created_preview, _row_needs_read,
+    _apply_verified_chat_created_preview, _is_chat_created_preview,
+    _recent_read_inbound_preview, _row_needs_read,
     normalize_live_snapshot, normalize_live_thread,
 )
 from avito_worker.browser_session import (
@@ -73,6 +75,21 @@ class WorkerTest(unittest.TestCase):
         ))
         self.assertTrue(_row_needs_read(
             signature="same", previous_signature="same", read_state="true", forced=True,
+        ))
+
+    def test_recent_read_inbound_is_recovered_once_after_restart(self):
+        now = datetime(2026, 12, 7, 7, 30, tzinfo=UTC)
+        self.assertTrue(_recent_read_inbound_preview(
+            date="2026-12-07T06:29:56", read_state="true", sender="unknown", now=now,
+        ))
+        self.assertFalse(_recent_read_inbound_preview(
+            date="2026-12-07T06:29:56", read_state="false", sender="unknown", now=now,
+        ))
+        self.assertFalse(_recent_read_inbound_preview(
+            date="2026-12-07T06:29:56", read_state="true", sender="seller", now=now,
+        ))
+        self.assertFalse(_recent_read_inbound_preview(
+            date="2026-12-07T00:00:00", read_state="true", sender="unknown", now=now,
         ))
 
     def test_exact_chat_created_preview_is_opened_even_when_already_read(self):
