@@ -346,7 +346,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         rules = "\n".join(request.business_rules)
         self.assertIn("На прямой вопрос сразу назови индивидуальную цену", rules)
         self.assertIn("1234 ₽", rules)
-        self.assertIn("проверить, можно ли провести его завтра", rules)
+        self.assertIn("вопрос, удобно ли клиенту провести его завтра", rules)
+        self.assertNotIn("проверить, можно ли провести его завтра", rules)
         self.assertIn("Сейчас не запрашивай внешний контакт", rules)
         self.assertNotIn("Не называй числовую цену в этом ответе в Avito", rules)
 
