@@ -62,6 +62,7 @@ class Listing:
     business_rules: tuple[str, ...] = ()
     voice_examples: tuple[str, ...] = ()
     pair_price_followup_template: str | None = None
+    trial_invitation_template: str | None = None
     follow_up_enabled: bool = False
     follow_up_delay_minutes: int = 1440
     quiet_hours_enabled: bool = True
@@ -254,6 +255,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         "schema_version", "id", "language", "humanizer_profile", "domain",
         "facts", "offer", "business_rules", "persona_instructions", "voice",
         "voice_examples", "automation", "pair_price_followup_template",
+        "trial_invitation_template",
         "chat_created_welcome",
         "next_day_availability",
         "trial_schedule",
@@ -296,6 +298,20 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         offer.pair_price_rub is None or offer.pair_price_unit is None
     ):
         raise ValueError(f"pair price follow-up requires a configured pair offer: {expected_id}")
+    trial_template = _optional_text(
+        raw.get("trial_invitation_template"), "trial invitation template",
+    )
+    if trial_template is not None:
+        placeholders = set(re.findall(r"\{([^{}]+)\}", trial_template))
+        try:
+            trial_template.format(
+                trial_slot="завтра, 8 декабря в 16:00 по Москве",
+                trial_wording="бесплатное пробное занятие",
+            )
+        except (IndexError, KeyError, ValueError) as exc:
+            raise ValueError(f"invalid trial invitation template: {expected_id}") from exc
+        if placeholders != {"trial_slot", "trial_wording"}:
+            raise ValueError(f"invalid trial invitation template: {expected_id}")
     chat_created_welcome = raw.get("chat_created_welcome")
     if chat_created_welcome is not None and (
         not isinstance(chat_created_welcome, str) or not chat_created_welcome.strip()
@@ -375,6 +391,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         business_rules=rules,
         voice_examples=examples,
         pair_price_followup_template=(pair_template.strip() if pair_template else None),
+        trial_invitation_template=trial_template,
         follow_up_enabled=follow_enabled,
         follow_up_delay_minutes=follow_delay,
         quiet_hours_enabled=quiet_enabled,

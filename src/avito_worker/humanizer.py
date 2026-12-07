@@ -187,6 +187,35 @@ def _validate_action_copy(body: str, request) -> None:
         raise OperationBlocked("Generated reply copied or disclosed an unapproved username/link")
 
 
+def _trial_invitation_fallback(request) -> str | None:
+    """Render the persona-approved invite when generation cannot pass validation."""
+    from .autonomous_sender import validate_generated_body
+    from .guards import OperationBlocked
+
+    context = getattr(request, "context", {}) or {}
+    if context.get("sales_decision", {}).get("action") != "offer_trial":
+        return None
+    proposal = context.get("trial_proposal")
+    template = context.get("trial_invitation_template")
+    if not isinstance(proposal, dict) or not isinstance(template, str) or not template:
+        return None
+    wording = (
+        "бесплатное пробное занятие"
+        if context.get("offer", {}).get("trial_free") is True
+        else "пробное занятие"
+    )
+    body = template.format(
+        trial_slot=proposal["label"],
+        trial_wording=wording,
+    )
+    validate_generated_body(body, kind="reply", language="ru")
+    _validate_no_long_echo(body, request)
+    _validate_action_copy(body, request)
+    if not _RUSSIAN_GREETING.match(body):
+        raise OperationBlocked("Configured trial invitation must begin with a Russian greeting")
+    return body
+
+
 def _validate_russian_or_retry(
     framework, request, body: str, *, kind: str, require_greeting: bool = False,
 ) -> str:
@@ -225,8 +254,17 @@ def _validate_russian_or_retry(
             "коротких предложений и содержать максимум один вопрос. Не ставь точку после "
             "сокращений как отдельное предложение и не добавляй третью фразу."
         )
-    result = framework.generate(request)
+    try:
+        result = framework.generate(request)
+    except Exception:
+        fallback = _trial_invitation_fallback(request)
+        if fallback is not None:
+            return fallback
+        raise
     if not result.valid or not str(result).strip():
+        fallback = _trial_invitation_fallback(request)
+        if fallback is not None:
+            return fallback
         raise ValueError(f"Humanizer returned an invalid {kind} retry")
     body = str(result).strip()
     validate_generated_body(body, kind=kind, language="ru")
@@ -312,17 +350,29 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
     framework = CommunicationFramework(
         provider=provider, provider_attempts=1, retry_delay_seconds=0
     )
-    result = framework.generate(request)
+    try:
+        result = framework.generate(request)
+    except Exception:
+        fallback = _trial_invitation_fallback(request)
+        if fallback is not None:
+            return fallback
+        raise
     if not result.valid or not str(result).strip():
         raise ValueError("Humanizer returned an invalid chat reply")
     require_greeting = any(
         "Начни ответ с короткого приветствия на русском языке." in rule
         for rule in request.business_rules
     )
-    return _validate_russian_or_retry(
-        framework, request, str(result).strip(), kind="reply",
-        require_greeting=require_greeting,
-    )
+    try:
+        return _validate_russian_or_retry(
+            framework, request, str(result).strip(), kind="reply",
+            require_greeting=require_greeting,
+        )
+    except Exception:
+        fallback = _trial_invitation_fallback(request)
+        if fallback is not None:
+            return fallback
+        raise
 
 
 def generate_followup(listing, conversation, provider, runtime_context=None):

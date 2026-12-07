@@ -679,6 +679,7 @@ class SalesEngine:
             "listing": {"id": listing.id, "name": listing.name},
             "approved_facts": facts,
             "trial_proposal": trial_proposal,
+            "trial_invitation_template": listing.trial_invitation_template,
             "availability": availability,
         }
         rules = [
@@ -940,6 +941,11 @@ class SalesEngine:
                 f"{trial_proposal['label']}. Вам удобно?» Не упоминай цель клиента "
                 "и не добавляй другие подробности."
             )
+            if listing.trial_invitation_template:
+                rules.append(
+                    "При формулировке приглашения следуй шаблону персоны, подставив "
+                    "только подтверждённые формулировку пробного и слот."
+                )
         elif listing and listing.trial_schedule:
             rules.append(
                 "Не удалось выбрать неиспользованный слот на завтра из настроенного "

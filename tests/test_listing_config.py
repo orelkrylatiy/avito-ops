@@ -140,6 +140,23 @@ class ListingRoutingTests(unittest.TestCase):
             ["16:00:00", "17:00:00", "18:00:00"],
         )
 
+    def test_trial_invitation_template_loads_from_persona_config(self):
+        routes = [{
+            "id": "sk", "name": "Slovak", "persona_id": "slovak-tutor",
+            "enabled": True, "timezone": "Europe/Moscow",
+        }]
+        persona = self.persona("slovak-tutor")
+        persona["trial_invitation_template"] = (
+            "Здравствуйте, давайте попробуем поставить {trial_wording} "
+            "{trial_slot}. Вам удобно?"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path, persona_dir = self.write_config(
+                Path(directory), routes, {"slovak-tutor": persona},
+            )
+            listing = load_listings(path, persona_dir=persona_dir)["sk"]
+        self.assertIn("{trial_slot}", listing.trial_invitation_template)
+
     def test_pair_price_followup_template_loads_only_with_approved_pair_offer(self):
         routes = [{
             "id": "sk", "name": "Slovak", "persona_id": "slovak-tutor",

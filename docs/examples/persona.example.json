@@ -30,6 +30,7 @@
   },
   "business_rules": [],
   "pair_price_followup_template": null,
+  "trial_invitation_template": null,
   "persona_instructions": "<PRIVATE_POSITIONING_AND_NICHE_SPECIFIC_SALES_NOTES>",
   "voice": {
     "description": "<HOW_THIS_PERSONA_NATURALLY_WRITES>",

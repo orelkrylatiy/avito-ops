@@ -2,12 +2,14 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, time
 from pathlib import Path
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from avito_worker.humanizer import (
     build_chat_reply_request,
     build_followup_request,
     build_humanizer_request,
+    generate_chat_reply,
     run_chat_synthetic,
 )
 from avito_worker.listing_config import Listing, Offer, TrialSchedule
@@ -207,6 +209,52 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             rules,
         )
         self.assertIn("Не проси телефон или Telegram", rules)
+
+    def test_trial_invitation_template_fallback_handles_invalid_generated_copy(self):
+        now = datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+        template = (
+            "Здравствуйте, давайте попробуем поставить {trial_wording} "
+            "{trial_slot}. Вам удобно?"
+        )
+        listing = self.listing(
+            trial_schedule=self.trial_schedule(),
+            trial_invitation_template=template,
+        )
+        conversation = [("user", "Хочу учить словацкий для учёбы")]
+        plan = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(), latest_message=conversation[-1][1],
+            conversation=conversation, now=now,
+        )
+        request = build_humanizer_request(listing, conversation, plan)
+
+        class InvalidResult:
+            valid = True
+
+            def __str__(self):
+                return "Здравствуйте! Давайте начнем. Это второе предложение. И это третье."
+
+        class InvalidFramework:
+            calls = 0
+
+            def __init__(self, **kwargs):
+                pass
+
+            def generate(self, _request):
+                self.calls += 1
+                return InvalidResult()
+
+        framework = InvalidFramework()
+        with (
+            patch("avito_worker.humanizer.build_chat_reply_request", return_value=request),
+            patch("humanizer_framework.CommunicationFramework", return_value=framework),
+        ):
+            result = generate_chat_reply(listing, conversation, provider=object())
+        self.assertEqual(framework.calls, 2)
+        self.assertEqual(
+            result,
+            "Здравствуйте, давайте попробуем поставить бесплатное пробное занятие "
+            "завтра, 7 декабря в 16:00 по Москве. Вам удобно?",
+        )
 
     def test_trial_confirmation_price_approval_then_contact_is_required(self):
         listing = self.listing(trial_schedule=self.trial_schedule())
