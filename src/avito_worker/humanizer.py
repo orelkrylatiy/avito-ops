@@ -258,10 +258,14 @@ def _approved_sales_fallback(request) -> str | None:
                 "Для чего вы хотите изучать словацкий?"
             )
 
+    location_question = bool(re.search(
+        r"город|часов\w*\s+пояс|временн\w*\s+пояс|часов\w*\s+зон", latest, re.I,
+    ))
     if (
-        action in {"answer_and_discover_goal", "clarify_need", "answer_price_question"}
-        and pending_price_question
-        and re.search(r"город|часов\w*\s+пояс|временн\w*\s+пояс|часов\w*\s+зон", latest, re.I)
+        action in {
+            "answer_and_discover_goal", "clarify_need", "answer_price_question",
+        }
+        and location_question
         and isinstance(facts, dict)
     ):
         location_answer = facts.get("location_timezone_answer")
@@ -273,25 +277,28 @@ def _approved_sales_fallback(request) -> str | None:
         )
         pair_price = offer.get("pair_price_rub")
         pair_unit = str(offer.get("pair_price_unit") or "").strip()
-        if (
-            isinstance(location_answer, str) and location_answer.strip()
-            and type(price) is int and price > 0
-        ):
-            def label(amount: int, unit: str) -> str:
-                formatted = f"{amount:,}".replace(",", " ")
-                suffix = unit if unit.startswith("за ") else f"за {unit}" if unit else ""
-                unit_text = f" {suffix}" if suffix else ""
-                return f"{formatted} ₽{unit_text}"
+        if isinstance(location_answer, str) and location_answer.strip():
+            if not pending_price_question or type(price) is not int or price <= 0:
+                body = (
+                    f"Здравствуйте, {location_answer.strip().rstrip('.!?… ')}. "
+                    "Подойдёт ориентир по московскому времени?"
+                )
+            else:
+                def label(amount: int, unit: str) -> str:
+                    formatted = f"{amount:,}".replace(",", " ")
+                    suffix = unit if unit.startswith("за ") else f"за {unit}" if unit else ""
+                    unit_text = f" {suffix}" if suffix else ""
+                    return f"{formatted} ₽{unit_text}"
 
-            rate = f"индивидуально — {label(price, price_unit)}"
-            if group_was_requested and type(pair_price) is int and pair_price > 0:
-                rate += f", вдвоём — {label(pair_price, pair_unit)}"
-            body = (
-                f"Здравствуйте, {rate}; для группы больше двух человек цену "
-                "уточню. "
-                f"{location_answer.strip().rstrip('.!?… ')}; сколько человек "
-                "планирует заниматься?"
-            )
+                rate = f"индивидуально — {label(price, price_unit)}"
+                if group_was_requested and type(pair_price) is int and pair_price > 0:
+                    rate += f", вдвоём — {label(pair_price, pair_unit)}"
+                body = (
+                    f"Здравствуйте, {rate}; для группы больше двух человек цену "
+                    "уточню. "
+                    f"{location_answer.strip().rstrip('.!?… ')}; сколько человек "
+                    "планирует заниматься?"
+                )
 
     if action == "answer_price_question" and re.search(
         r"групп|пар\w*|вдво|вместе|нескольк", latest, re.I,
@@ -458,6 +465,9 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
     request = build_chat_reply_request(listing, conversation, runtime_context)
     if listing.language != "ru":
         raise ValueError("Outgoing customer messages require Russian (language=ru)")
+    fallback = _approved_sales_fallback(request)
+    if fallback is not None:
+        return fallback
     framework = CommunicationFramework(
         provider=provider, provider_attempts=1, retry_delay_seconds=0
     )

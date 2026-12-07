@@ -249,6 +249,26 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(result.count("?"), 1)
         self.assertLessEqual(result.count("."), 1)
 
+    def test_timezone_question_uses_only_configured_location_facts(self):
+        listing = replace(
+            self.listing(),
+            facts={
+                "location_timezone_answer": (
+                    "Я живу в Словакии, пробные предлагаю по московскому времени, "
+                    "а точный город уточню отдельно"
+                ),
+            },
+        )
+        result = generate_chat_reply(
+            listing, [("user", "И вы из какого города, какой часовой пояс?")],
+            provider=object(),
+        )
+        self.assertIn("живу в Словакии", result)
+        self.assertIn("московскому времени", result)
+        self.assertIn("точный город уточню отдельно", result)
+        self.assertNotIn("2 000", result)
+        self.assertEqual(result.count("?"), 1)
+
     def test_scheduling_reply_has_one_next_step_without_telegram_request(self):
         listing = self.listing(language="sk")
         plan = SalesEngine().plan_reply(
