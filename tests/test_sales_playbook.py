@@ -181,6 +181,24 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             plan.context["trial_proposal"]["label"],
             "завтра, 7 декабря в 16:00 по Москве",
         )
+        self.assertEqual(
+            plan.context["availability"]["proposed_slots"],
+            ["завтра, 7 декабря в 16:00 по Москве"],
+        )
+        request = build_humanizer_request(
+            self.listing(trial_schedule=self.trial_schedule()),
+            [("user", "Понял, тогда будем готовиться к словацкому для учебы")],
+            plan,
+        )
+        response = (
+            "Здравствуйте! Давайте поставим бесплатное пробное занятие завтра, "
+            "7 декабря в 16:00 по Москве. Вам удобно?"
+        )
+        from humanizer_framework.grounding import validate_grounding
+        from avito_worker.humanizer import _validate_action_copy
+        issues = validate_grounding(response, request)
+        self.assertNotIn("unverified_availability", [issue.code for issue in issues])
+        _validate_action_copy(response, request)
         rules = "\n".join(plan.business_rules)
         self.assertIn("Не копируй, не цитируй и не пересказывай формулировку", rules)
         self.assertIn("коротко и доброжелательно", rules)

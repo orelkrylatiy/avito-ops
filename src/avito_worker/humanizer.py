@@ -146,6 +146,10 @@ def _validate_action_copy(body: str, request) -> None:
                 raise OperationBlocked("Generated trial reply omitted the selected Moscow slot")
             if not re.search(r"пробн\w*", body, re.I) or body.count("?") != 1:
                 raise OperationBlocked("Generated trial reply must mention the trial and ask for confirmation")
+            if request.context.get("offer", {}).get("trial_free") is True and not re.search(
+                r"бесплатн\w*", body, re.I
+            ):
+                raise OperationBlocked("Generated trial reply omitted that the trial is free")
     elif action == "confirm_trial_price":
         offer = context.get("offer", {})
         amount = offer.get("price_rub")

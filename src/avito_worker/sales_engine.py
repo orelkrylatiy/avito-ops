@@ -647,6 +647,19 @@ class SalesEngine:
     ) -> SalesPlan:
         facts = dict(listing.facts) if isinstance(listing.facts, dict) else {}
         offer = _approved_offer(listing, state)
+        availability = None
+        if trial_proposal:
+            availability = {
+                "proposed_slots": [trial_proposal["label"]],
+                "window": trial_proposal["window"],
+                "timezone": trial_proposal["timezone"],
+            }
+        elif state.availability_status == "available":
+            availability = {"confirmed_slots": list(state.available_slots)}
+        elif state.confirmed_trial_slot:
+            availability = {"confirmed_trial_slot": state.confirmed_trial_slot}
+        elif listing.next_day_availability:
+            availability = {"approved_window": listing.next_day_availability}
         if buyer_intent == "price_question":
             offer["pair_price_rub"] = listing.offer.pair_price_rub
             offer["pair_price_unit"] = listing.offer.pair_price_unit
@@ -666,6 +679,7 @@ class SalesEngine:
             "listing": {"id": listing.id, "name": listing.name},
             "approved_facts": facts,
             "trial_proposal": trial_proposal,
+            "availability": availability,
         }
         rules = [
             f"Sales Engine decision: action={action}; stage={state.stage}; objective={objective}",
@@ -907,6 +921,11 @@ class SalesEngine:
         elif state.availability_status == "none":
             rules.append("Расписание проверено, свободных окон нет. Не предлагай конкретный слот.")
         elif trial_proposal:
+            trial_wording = (
+                "бесплатное пробное занятие"
+                if listing.offer.trial_free is True
+                else "пробное занятие"
+            )
             rules.append(
                 "Для нового пробного предлагай только этот выбранный слот на следующий "
                 f"день: {trial_proposal['label']}. Это предложение, а не уже назначенная "
@@ -914,6 +933,9 @@ class SalesEngine:
                 "Не предлагай сегодня или более поздние дни, не добавляй длительность "
                 "и не перечисляй весь диапазон времени. В ответе сохрани точную дату "
                 "и время из trial_proposal; не пересказывай цель клиента."
+                " Напиши ровно два коротких предложения: приветствие с прямым "
+                f"предложением поставить {trial_wording} на выбранный слот, затем "
+                "один вопрос: «Вам удобно?»"
             )
         elif listing and listing.trial_schedule:
             rules.append(
