@@ -202,6 +202,10 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         rules = "\n".join(plan.business_rules)
         self.assertIn("Не копируй, не цитируй и не пересказывай формулировку", rules)
         self.assertIn("коротко и доброжелательно", rules)
+        self.assertIn(
+            "Давайте поставим бесплатное пробное занятие завтра, 7 декабря в 16:00 по Москве",
+            rules,
+        )
         self.assertIn("Не проси телефон или Telegram", rules)
 
     def test_trial_confirmation_price_approval_then_contact_is_required(self):
