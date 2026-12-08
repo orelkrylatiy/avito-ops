@@ -951,7 +951,10 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.message_type, "follow_up")
         self.assertEqual(plan.context["conversation_state"]["available_slots"], ["суббота 11:00 по мск"])
         self.assertEqual(plan.objective, "one_soft_followup")
-        self.assertIn("Общая стратегия продаж из приватной конфигурации", "\n".join(plan.business_rules))
+        rules = "\n".join(plan.business_rules)
+        self.assertIn("Общая стратегия продаж из приватной конфигурации", rules)
+        self.assertIn("Не проси сейчас назвать время", rules)
+        self.assertNotIn("Проверенные свободные окна", rules)
 
     def test_price_reply_includes_pair_price_but_followup_stays_sales_focused(self):
         listing = self.listing(

@@ -671,6 +671,10 @@ class SalesEngine:
             message_type="follow_up",
             followup=True,
             buyer_intent=intent,
+            trial_proposal=(
+                self.propose_trial_slot_for_followup(listing, state, history)
+                if intent == "scheduling_question" else None
+            ),
         )
         return plan
 
@@ -755,6 +759,12 @@ class SalesEngine:
                     "Коротко и доброжелательно согласись. Не спрашивай сейчас удобное время "
                     "и не говори, что проверишь его доступность. Когда клиент вернётся к "
                     "записи, предлагай конкретный слот только из trial_schedule."
+                )
+            elif followup and buyer_intent != "scheduling_question":
+                rules.append(
+                    "Этот follow-up проверяет, актуально ли клиенту продолжить занятия. "
+                    "Не проси сейчас назвать время и не обещай проверку доступности. "
+                    "Обсуждай слот только если клиент сам вернулся к записи."
                 )
             else:
                 self._scheduling_rules(rules, state, listing, trial_proposal)
