@@ -112,6 +112,11 @@ _CONTACT_CTA = re.compile(
     r"váš\s+telegram)",
     re.IGNORECASE,
 )
+_FOLLOWUP_GREETING = re.compile(
+    r"^\s*(?:здравствуйте|добрый\s+день|доброе\s+утро|добрый\s+вечер|привет(?:ствую)?)"
+    r"(?:\b|[!,.…:;—-])",
+    re.IGNORECASE,
+)
 _FOLLOWUP_CLOSURE = re.compile(
     r"(?:не\s+буду\s+(?:больше\s+)?отвлекать|удачи\s+с\s+учениками|"
     r"не\s+буду\s+больше\s+беспокоить|если\s+решите\s+попробовать|"
@@ -135,6 +140,8 @@ def validate_generated_body(body: str, *, kind: str, language: str = "ru") -> No
         raise OperationBlocked("Generated text contains a Slovak or Czech language marker.")
     if kind == "followup" and _FOLLOWUP_CLOSURE.search(body):
         raise OperationBlocked("A follow-up must continue the sales conversation, not close it.")
+    if kind == "followup" and not _FOLLOWUP_GREETING.match(body):
+        raise OperationBlocked("A follow-up must begin with a Russian greeting.")
     if body.count("?") > 1:
         raise OperationBlocked("Generated message contains more than one question.")
     sentence_limit = 2 if kind == "followup" else 4

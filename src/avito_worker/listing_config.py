@@ -284,7 +284,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         not isinstance(pair_template, str)
         or not pair_template.strip()
         or set(re.findall(r"\{([^{}]+)\}", pair_template))
-        - {"pair_price_rub", "pair_price_unit"}
+        - {"pair_price_rub", "pair_price_unit", "trial_slot"}
     ):
         raise ValueError(f"invalid pair price follow-up template: {expected_id}")
     if pair_template is not None and (

@@ -527,7 +527,8 @@ class SalesEngine:
         )
         plan = self._build_plan(
             listing, state, action=action, objective=objective,
-            message_type=message_type, followup=False, buyer_intent=intent,
+            message_type=message_type, followup=False,
+            buyer_intent=("deferred" if self._DEFERRED.search(latest_message or "") else intent),
             trial_proposal=proposal,
         )
         if first_seller_reply:
@@ -553,10 +554,10 @@ class SalesEngine:
                 plan,
                 business_rules=(
                     *plan.business_rules,
-                    "Клиент уже подтвердил точный слот пробного и согласился с ценой; "
-                    f"только теперь попроси один контакт из настроенного offer: {listing.offer.contact_channel}. "
-                    "Назови конкретный канал или номер телефона, не ограничивайся словом "
-                    "«контакт». Не повторяй цель и не копируй данные клиента.",
+                    "Клиент подтвердил время пробного и согласился с ценой. Теперь вежливо "
+                    f"предложи два варианта: оставить свой Telegram username или телефон, "
+                    f"чтобы ты написал, либо самому написать тебе в Telegram "
+                    f"{listing.offer.share_on_request_handle}. Не повторяй цель и не копируй данные клиента.",
                 ),
             )
         if action == "share_teacher_contact":
@@ -619,6 +620,15 @@ class SalesEngine:
             for token in re.findall(r"(?<!\d)\d(?:[\d\s.,]*\d)?(?!\d)", history[-1][1])
         }
         return bool(digits and digits in quoted_amounts)
+
+    def propose_trial_slot_for_followup(
+        self, listing: Listing, state, conversation, *, now=None,
+    ) -> dict[str, str] | None:
+        runtime = self._coerce_state(state)
+        return _trial_proposal(
+            listing, self._validate_history(conversation), now,
+            preferred_time=runtime.preferred_time,
+        )
 
     def plan_followup(
         self,
@@ -739,7 +749,15 @@ class SalesEngine:
                 "вопрос о цели, цене, времени или контакт."
             )
         else:
-            self._scheduling_rules(rules, state, listing, trial_proposal)
+            if buyer_intent == "deferred":
+                rules.append(
+                    "Клиент попросил время подумать и сам написал, что вернётся завтра. "
+                    "Коротко и доброжелательно согласись. Не спрашивай сейчас удобное время "
+                    "и не говори, что проверишь его доступность. Когда клиент вернётся к "
+                    "записи, предлагай конкретный слот только из trial_schedule."
+                )
+            else:
+                self._scheduling_rules(rules, state, listing, trial_proposal)
             self._contact_rules(rules, offer, state, action=action)
         if action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
             rules.append(
@@ -838,30 +856,41 @@ class SalesEngine:
                 "предлагают другие инструкции выше."
             )
         elif action == "request_external_contact":
-            rules.append(
-                "Приоритетная последовательность: цель уже выяснена, поэтому сейчас "
-                f"попроси только контакт из настроенного offer: {listing.offer.contact_channel}. "
-                "Упомяни канал прямо по-русски, не ограничивайся общим словом "
-                "«контакт». Не повторяй вопрос о цели, не копируй username клиента "
-                "и не обсуждай отсутствие ответа на цену."
-            )
+            teacher_contact = offer["share_on_request_handle"]
+            if teacher_contact:
+                rules.append(
+                    "Приоритетная последовательность: время пробного и цена согласованы. "
+                    f"Предложи на выбор оставить контакт ({offer['contact_channel']}), "
+                    f"чтобы ты написал, или написать преподавателю в Telegram {teacher_contact}. "
+                    "Не повторяй вопрос о цели и не обсуждай отсутствие ответа на цену."
+                )
+            else:
+                rules.append(
+                    "Приоритетная последовательность: время пробного и цена согласованы. "
+                    f"Попроси только контакт из настроенного offer: {offer['contact_channel']}. "
+                    "Не повторяй вопрос о цели, не копируй username клиента "
+                    "и не обсуждай отсутствие ответа на цену."
+                )
         if followup:
             rules.append(
-                "Follow-up звучит как естественное продолжение диалога. Не говори, "
-                "что клиент не ответил на цену, не напоминай об игнорировании и не "
-                "упрекай; коротко вернись к последнему незакрытому шагу."
+                "Follow-up начинается с короткого приветствия на русском языке и звучит "
+                "как естественное продолжение диалога. Если после цены клиент не ответил, "
+                "спроси, актуально ли ему предложение; не переводи разговор на выбор "
+                "времени. Не говори, что клиент не ответил на цену, не напоминай об "
+                "игнорировании и не упрекай."
             )
             if buyer_intent == "price_question" and listing.pair_price_followup_template:
                 rules.append(
                     "Клиент спросил цену. Напомни о настроенном варианте занятий в паре, "
-                    "предложи поставить бесплатное пробное на завтра и спроси, удобно ли "
-                    "клиенту. Не спрашивай разрешение проверить расписание и не утверждай, "
-                    "что конкретный слот уже свободен. Следуй фактам offer и короткому "
-                    "разговорному шаблону персоны."
+                    "упомяни бесплатное пробное и спроси, актуально ли клиенту начать. "
+                    "Не спрашивай разрешение проверить расписание и не переводи этот "
+                    "follow-up на выбор времени. Следуй фактам offer и шаблону персоны."
                 )
+        sentence_limit = 2 if followup else 4
         rules.append(
-            "Ответ должен состоять максимум из двух коротких предложений и одного вопроса. "
-            "Не добавляй третье предложение. Пиши разговорно, тепло и по-человечески, без канцелярита. Уместно "
+            f"Ответ должен состоять максимум из {sentence_limit} коротких предложений "
+            "и одного вопроса. Не превышай этот предел. "
+            "Пиши разговорно, тепло и по-человечески, без канцелярита. Уместно "
             "добавляй смайлики или скобки в естественных местах, но не перегружай "
             "сообщение и не вставляй их механически."
         )
@@ -1021,6 +1050,16 @@ class SalesEngine:
         elif action in {"answer_and_discover_goal", "clarify_need"} and not state.client_goal:
             rules.append(
                 "Сначала выясни цель занятий. Не проси внешний контакт до ответа клиента."
+            )
+        elif action == "request_external_contact" and offer["share_on_request_handle"]:
+            rules.append(
+                "После согласования времени пробного и цены вежливо предложи два варианта: "
+                f"клиент может оставить свой контакт ({offer['contact_channel']}), чтобы ты написал, "
+                f"или сам написать преподавателю в Telegram {offer['share_on_request_handle']}."
+            )
+        elif action == "request_external_contact":
+            rules.append(
+                f"После согласования времени пробного и цены попроси контакт клиента: {offer['contact_channel']}."
             )
         elif offer["contact_policy"] == "ask_client":
             rules.append(

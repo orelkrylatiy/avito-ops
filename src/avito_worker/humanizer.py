@@ -105,6 +105,11 @@ _RUSSIAN_GREETING = re.compile(
     r"(?:\b|[!,.…:;—-])",
     re.IGNORECASE,
 )
+_FOLLOWUP_GREETING = re.compile(
+    r"^\s*(?:здравствуйте|добрый\s+день|доброе\s+утро|добрый\s+вечер|привет(?:ствую)?)"
+    r"(?:\b|[!,.…:;—-])",
+    re.IGNORECASE,
+)
 
 
 def _validate_no_long_echo(body: str, request) -> None:
@@ -170,6 +175,7 @@ def _validate_action_copy(body: str, request) -> None:
             raise OperationBlocked("Generated reply omitted the approved hourly price unit")
     elif action == "request_external_contact":
         state = context.get("conversation_state", {})
+        approved_handle = context.get("offer", {}).get("share_on_request_handle")
         if not state.get("confirmed_trial_slot") or state.get("price_state") != "accepted":
             raise OperationBlocked("Contact request is premature before trial and price confirmation")
         if (
@@ -177,10 +183,12 @@ def _validate_action_copy(body: str, request) -> None:
             or body.count("?") != 1
         ):
             raise OperationBlocked("Generated reply must directly ask for Telegram or a phone number")
+        if approved_handle and approved_handle.casefold() not in body.casefold():
+            raise OperationBlocked("Generated reply must offer the configured teacher contact")
     handles = _USERNAME_OR_TELEGRAM_LINK.findall(body)
     allowed = (
         context.get("offer", {}).get("share_on_request_handle")
-        if action == "share_teacher_contact"
+        if action in {"share_teacher_contact", "request_external_contact"}
         else None
     )
     if handles and (not allowed or any(handle.casefold() != allowed.casefold() for handle in handles)):
@@ -229,6 +237,14 @@ def _approved_sales_fallback(request) -> str | None:
     facts = context.get("approved_facts", {})
     offer = context.get("offer", {})
     body = None
+    if (
+        action == "continue_after_quote"
+        and decision.get("buyer_intent") == "deferred"
+    ):
+        body = (
+            "Здравствуйте, конечно, подумайте спокойно. Напишите завтра, и я "
+            "предложу конкретное свободное время для пробного по расписанию."
+        )
     messages = [
         (getattr(item, "role", None), getattr(item, "content", ""))
         for item in history
@@ -244,6 +260,14 @@ def _approved_sales_fallback(request) -> str | None:
         re.search(r"цен\w*|сто\w*|сколько\s+будет\s+стоят", text, re.I)
         for text in pending_user_text
     )
+
+    if action == "request_external_contact":
+        handle = offer.get("share_on_request_handle")
+        if isinstance(handle, str) and handle.strip():
+            body = (
+                "Можете оставить свой Telegram username или номер телефона, и я вам напишу. "
+                f"Или напишите мне в Telegram: {handle.strip()} — какой вариант выберете?"
+            )
 
     if action in {"answer_and_discover_goal", "clarify_need"} and re.search(
         r"(?:как|где)\s+(?:проход\w*|занима\w*)|формат\s+(?:заняти|урок)",
@@ -329,7 +353,7 @@ def _approved_sales_fallback(request) -> str | None:
     validate_generated_body(body, kind="reply", language="ru")
     _validate_no_long_echo(body, request)
     _validate_action_copy(body, request)
-    if not _RUSSIAN_GREETING.match(body):
+    if action != "request_external_contact" and not _RUSSIAN_GREETING.match(body):
         raise OperationBlocked("Configured sales fallback must begin with a Russian greeting")
     return body
 
@@ -367,10 +391,11 @@ def _validate_russian_or_retry(
             "Перепиши кратко и естественно, не цитируй и не пересказывай клиента. "
             "Соблюдай строгую последовательность согласования слота, цены и контакта."
         )
+        sentence_limit = 2 if kind == "followup" else 4
         request.business_rules.append(
-            "Предыдущий вариант нарушил формат. Новый ответ должен быть не длиннее двух "
-            "коротких предложений и содержать максимум один вопрос. Не ставь точку после "
-            "сокращений как отдельное предложение и не добавляй третью фразу."
+            f"Предыдущий вариант нарушил формат. Новый ответ должен содержать не больше "
+            f"{sentence_limit} коротких предложений и максимум один вопрос. Не ставь "
+            "точку после сокращений как отдельное предложение и не превышай этот предел."
         )
     try:
         result = framework.generate(request)
@@ -513,11 +538,16 @@ def generate_followup(listing, conversation, provider, runtime_context=None):
     from humanizer_framework import CommunicationFramework
     from .autonomous_sender import validate_generated_body
     from .sales_engine import SalesEngine
-    from humanizer_framework.typing_noise import configured_typo_probability, inject_russian_typo
 
     engine = SalesEngine()
+    runtime = engine._coerce_state(runtime_context)
+    trial_proposal = engine.propose_trial_slot_for_followup(
+        listing, runtime, conversation,
+    )
     if (
         listing.pair_price_followup_template
+        and "{trial_slot}" in listing.pair_price_followup_template
+        and trial_proposal is not None
         and listing.offer.pair_price_rub is not None
         and listing.offer.pair_price_unit
         and listing.offer.trial_available is True
@@ -527,9 +557,10 @@ def generate_followup(listing, conversation, provider, runtime_context=None):
         body = listing.pair_price_followup_template.format(
             pair_price_rub=listing.offer.pair_price_rub,
             pair_price_unit=listing.offer.pair_price_unit,
+            trial_slot=trial_proposal["label"],
         )
-        validate_generated_body(body, kind="followup", language="ru")
-        body = inject_russian_typo(body, probability=configured_typo_probability())
+        if not _FOLLOWUP_GREETING.match(body):
+            body = "Здравствуйте! " + body.lstrip()
         validate_generated_body(body, kind="followup", language="ru")
         return body
 
@@ -546,6 +577,7 @@ def generate_followup(listing, conversation, provider, runtime_context=None):
         raise ValueError("Humanizer returned an invalid follow-up")
     return _validate_russian_or_retry(
         framework, request, str(result).strip(), kind="followup",
+        require_greeting=True,
     )
 
 

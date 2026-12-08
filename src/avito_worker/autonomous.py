@@ -23,6 +23,13 @@ _IDENTITY_QUESTION = re.compile(
 )
 
 
+def normalize_chat_created_welcome(body: str) -> str:
+    """Apply the owner's typography preference to empty-chat welcomes."""
+    normalized = body.replace("Ё", "Е").replace("ё", "е")
+    normalized = re.sub(r"\s*[—–]\s*", ", ", normalized)
+    return normalized.rstrip(" ,")
+
+
 def requires_manual_review(text: str) -> bool:
     """Hold direct questions about whether the seller is human or automated."""
     return bool(_IDENTITY_QUESTION.search(text or ""))
@@ -53,7 +60,7 @@ def make_chat_handler(
                 existing = store.reserve_chat_welcome(
                     chat_id=chat.chat_id,
                     listing_id=listing.id,
-                    body=listing.chat_created_welcome,
+                    body=normalize_chat_created_welcome(listing.chat_created_welcome),
                 )
                 if existing["status"] != "pending":
                     counts["skipped"] += 1
@@ -65,7 +72,7 @@ def make_chat_handler(
                     source_message_id="",
                     source_direction="system",
                     kind="chat_welcome",
-                    body=listing.chat_created_welcome,
+                    body=normalize_chat_created_welcome(listing.chat_created_welcome),
                     expected_account_name=expected_account_name,
                 )
                 if result.get("status") == "sent":

@@ -83,9 +83,13 @@ class GeneratedMessageGuardTests(unittest.TestCase):
 
     def test_followup_guard_rejects_closing_instead_of_selling(self):
         with self.assertRaises(OperationBlocked):
-            validate_generated_body("Если решите попробовать, больше не буду отвлекать.", kind="followup")
+            validate_generated_body("Здравствуйте, если решите попробовать, больше не буду отвлекать.", kind="followup")
+        with self.assertRaisesRegex(OperationBlocked, "begin with a Russian greeting"):
+            validate_generated_body("Пробное занятие бесплатное.", kind="followup")
+        with self.assertRaisesRegex(OperationBlocked, "more than 2 sentences"):
+            validate_generated_body("Здравствуйте. Первое. Второе.", kind="followup")
         validate_generated_body(
-            "Пробное занятие бесплатное. Когда вам удобно продолжить?",
+            "Здравствуйте, пробное занятие бесплатное. Когда вам удобно продолжить?",
             kind="followup",
         )
         validate_generated_body("Стоимость занятия — 987 ₽.", kind="reply")
@@ -99,10 +103,18 @@ class GeneratedMessageGuardTests(unittest.TestCase):
                 "Первое. Второе. Третье. Четвёртое. Пятое.", kind="reply"
             )
         with self.assertRaisesRegex(OperationBlocked, "more than 2 sentences"):
-            validate_generated_body("Первое. Второе. Третье.", kind="followup")
+            validate_generated_body("Здравствуйте. Первое. Второе.", kind="followup")
 
 
 class ChatCreatedWelcomeFreshnessTests(unittest.TestCase):
+    def test_chat_created_welcome_removes_yo_and_long_dashes(self):
+        from avito_worker.autonomous import normalize_chat_created_welcome
+
+        self.assertEqual(
+            normalize_chat_created_welcome("Привет, я помогу с учёбой — когда удобно?–"),
+            "Привет, я помогу с учебой, когда удобно?",
+        )
+
     def test_recent_platform_event_stays_eligible_after_inspection_marks_read(self):
         from avito_worker.autonomous import _fresh_empty_chat_welcome
 

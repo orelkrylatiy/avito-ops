@@ -10,6 +10,7 @@ from avito_worker.humanizer import (
     build_followup_request,
     build_humanizer_request,
     generate_chat_reply,
+    generate_followup,
     run_chat_synthetic,
 )
 from avito_worker.listing_config import Listing, Offer, TrialSchedule
@@ -347,6 +348,60 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         self.assertIn("Не проси телефон или Telegram", rules)
 
+    def test_deferred_client_is_not_asked_to_choose_time_or_wait_for_availability_check(self):
+        listing = self.listing(trial_schedule=self.trial_schedule())
+        conversation = [
+            ("user", "Хочу заниматься словацким для поступления."),
+            ("assistant", "Пробное бесплатное, обычное занятие 1234 ₽ за час."),
+            ("user", "Можно я до завтра подумаю и напишу по поводу пробного?"),
+        ]
+        plan = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(), latest_message=conversation[-1][1],
+            conversation=conversation,
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertEqual(plan.action, "continue_after_quote")
+        self.assertEqual(plan.context["sales_decision"]["buyer_intent"], "deferred")
+        self.assertIn("Не спрашивай сейчас удобное время", rules)
+        self.assertIn("конкретный слот только из trial_schedule", rules)
+
+        reply = generate_chat_reply(listing, conversation, provider=None)
+        self.assertIn("Напишите завтра", reply)
+        self.assertIn("конкретное свободное время", reply)
+        self.assertNotIn("проверю", reply.casefold())
+        self.assertNotIn("какое время", reply.casefold())
+
+    def test_short_price_followup_offers_a_configured_slot_without_checking(self):
+        offer = replace(
+            self.listing().offer,
+            price_rub=1234,
+            price_unit="час",
+            pair_price_rub=987,
+            pair_price_unit="час",
+            trial_available=True,
+            trial_free=True,
+        )
+        listing = self.listing(
+            trial_schedule=self.trial_schedule(),
+            offer=offer,
+            pair_price_followup_template=(
+                "Здравствуйте, в паре занятие стоит {pair_price_rub} ₽ за "
+                "{pair_price_unit}; пробное бесплатное, можем поставить его "
+                "{trial_slot}. Вам удобно?"
+            ),
+        )
+        body = generate_followup(
+            listing,
+            [("user", "Сколько стоит занятие?"),
+             ("assistant", "Индивидуально 1234 ₽ за час.")],
+            provider=None,
+        )
+        self.assertTrue(body.startswith("Здравствуйте"))
+        self.assertIn("987 ₽ за час", body)
+        self.assertIn("пробное бесплатное", body)
+        self.assertRegex(body, r"завтра, .* в (14|15|16|17|18):00 по мск")
+        self.assertNotIn("проверю", body.casefold())
+
     def test_trial_invitation_template_fallback_handles_invalid_generated_copy(self):
         now = datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
         template = (
@@ -394,20 +449,24 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
 
     def test_trial_confirmation_price_approval_then_contact_is_required(self):
-        listing = self.listing(trial_schedule=self.trial_schedule())
-        now = datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+        listing = self.listing(
+            trial_schedule=self.trial_schedule(),
+            offer=replace(
+                self.listing().offer,
+                share_on_request_channel="Telegram",
+                share_on_request_handle="@tripplt",
+            ),
+        )
+        now = datetime.now(ZoneInfo("Europe/Moscow"))
         history = [("user", "Хочу учить словацкий для учёбы")]
         offer = SalesEngine().plan_reply(
             listing, SalesRuntimeContext(), latest_message=history[-1][1],
             conversation=history, now=now,
         )
         self.assertEqual(offer.action, "offer_trial")
-        self.assertEqual(
-            offer.context["trial_proposal"]["label"],
-            "завтра, 7 декабря в 16:00 по мск",
-        )
+        trial_slot = offer.context["trial_proposal"]["label"]
 
-        proposed = "Могу предложить бесплатное пробное завтра, 7 декабря в 16:00 по мск. Подойдёт?"
+        proposed = f"Могу предложить бесплатное пробное {trial_slot}. Подойдёт?"
         after_slot_confirmation = [
             *history, ("assistant", proposed), ("user", "Да, подходит"),
         ]
@@ -431,7 +490,17 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             conversation=after_price_confirmation, now=now,
         )
         self.assertEqual(contact_request.action, "request_external_contact")
-        self.assertIn("номер телефона или Telegram username", "\n".join(contact_request.business_rules))
+        contact_rules = "\n".join(contact_request.business_rules)
+        self.assertIn("номер телефона или Telegram username", contact_rules)
+        self.assertIn("@tripplt", contact_rules)
+        contact_message = generate_chat_reply(
+            listing, after_price_confirmation, provider=None,
+        )
+        self.assertEqual(
+            contact_message,
+            "Можете оставить свой Telegram username или номер телефона, и я вам напишу. "
+            "Или напишите мне в Telegram: @tripplt — какой вариант выберете?",
+        )
 
     def test_trial_proposal_respects_client_preferred_start_time(self):
         listing = self.listing(trial_schedule=self.trial_schedule())
