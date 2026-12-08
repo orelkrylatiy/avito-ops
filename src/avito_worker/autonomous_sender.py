@@ -137,8 +137,11 @@ def validate_generated_body(body: str, *, kind: str, language: str = "ru") -> No
         raise OperationBlocked("A follow-up must continue the sales conversation, not close it.")
     if body.count("?") > 1:
         raise OperationBlocked("Generated message contains more than one question.")
-    if len(re.findall(r"[.!?](?=\s|$|[)\]])", body)) > 2:
-        raise OperationBlocked("Generated message contains more than two sentences.")
+    sentence_limit = 2 if kind == "followup" else 4
+    if len(re.findall(r"[.!?](?=\s|$|[)\]])", body)) > sentence_limit:
+        raise OperationBlocked(
+            f"Generated {kind} contains more than {sentence_limit} sentences."
+        )
     if _SCHEDULE_CTA.search(body) and _CONTACT_CTA.search(body):
         raise OperationBlocked("Generated message combines scheduling and contact requests.")
 

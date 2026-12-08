@@ -90,9 +90,16 @@ class GeneratedMessageGuardTests(unittest.TestCase):
         )
         validate_generated_body("Стоимость занятия — 987 ₽.", kind="reply")
 
-    def test_reply_guard_limits_output_to_two_sentences(self):
-        with self.assertRaisesRegex(OperationBlocked, "two sentences"):
-            validate_generated_body("Первое. Второе. Третье.", kind="reply")
+    def test_reply_guard_allows_four_sentences_but_followup_stays_at_two(self):
+        validate_generated_body(
+            "Первое. Второе. Третье. Четвёртое.", kind="reply"
+        )
+        with self.assertRaisesRegex(OperationBlocked, "more than 4 sentences"):
+            validate_generated_body(
+                "Первое. Второе. Третье. Четвёртое. Пятое.", kind="reply"
+            )
+        with self.assertRaisesRegex(OperationBlocked, "more than 2 sentences"):
+            validate_generated_body("Первое. Второе. Третье.", kind="followup")
 
 
 class ChatCreatedWelcomeFreshnessTests(unittest.TestCase):
