@@ -45,6 +45,8 @@ No side effects on the website are required for fixture ingestion.
 
 Review-only drafts use `needs_review` and never send. Autonomous replies require an explicitly enabled route whose persona has `language=ru`; this is the output language even when the advertised subject is Slovak. Humanizer output is checked for Russian, retried once with a Russian-only instruction, and blocked if the retry still fails. The sender repeats the language check before reserving a single-use attempt. The production outbox reserves one immutable body per source message, changes to `sending` before a single UI click, then requires fresh visible evidence with a stable outgoing message ID to mark `sent`. Any uncertainty after click becomes `unknown` and is never retried. Follow-up attempts are recorded per conversation, including successful sends and uncertain attempts. Verified history with multiple seller messages after the latest client message conservatively counts as a prior manual follow-up and blocks another automated follow-up.
 
+Provider transport failures are retried twice within the Humanizer call. If generation still fails, a durable retry record is keyed to the exact inbound message and retried with backoff for up to five generation attempts within six hours of the first failure. Each retry requires a fresh verified read of that same current conversation. A newer message cancels the older retry. This retry ends before reserving/sending; it never retries a click or an unknown send outcome.
+
 An agent must **not** set `sent` merely because a DOM button was clicked or because a network call returned HTTP 200.
 
 `FollowupOutbox` remains an offline, single-use approval-state building block

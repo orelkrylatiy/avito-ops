@@ -494,7 +494,7 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
     if fallback is not None:
         return fallback
     framework = CommunicationFramework(
-        provider=provider, provider_attempts=1, retry_delay_seconds=0
+        provider=provider, provider_attempts=2, retry_delay_seconds=1
     )
     try:
         result = framework.generate(request)
@@ -570,7 +570,7 @@ def generate_followup(listing, conversation, provider, runtime_context=None):
     if listing.language != "ru":
         raise ValueError("Outgoing customer messages require Russian (language=ru)")
     framework = CommunicationFramework(
-        provider=provider, provider_attempts=1, retry_delay_seconds=0
+        provider=provider, provider_attempts=2, retry_delay_seconds=1
     )
     result = framework.generate(request)
     if not result.valid or not str(result).strip():

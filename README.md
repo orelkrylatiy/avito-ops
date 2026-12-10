@@ -164,6 +164,7 @@ Sales policy lives in Avito Ops, not in Humanizer:
 - `sales_engine.py` owns the typed per-conversation state, chooses the next sales action, checks opt-out/manual-review/follow-up eligibility, and builds the dynamic prompt packet.
 - `store.py` persists the typed SalesRuntimeContext per verified chat/listing in SQLite. State is invalidated when the listing route changes.
 - `humanizer.py` is a thin adapter. It maps the already prepared SalesPlan to Humanizer's `CommunicationRequest`, maps the voice profile and conversation messages, and invokes text generation. It does not choose price, discount, sales stage, trial terms or follow-up eligibility.
+- Autonomous generation prefers the authenticated OpenCode OpenAI account (`HUMANIZER_OPENCODE_MODEL`) and falls back to the configured HTTP provider chain. Provider failures receive two in-request attempts, then a durable, source-message-keyed retry is scheduled with backoff, a five-attempt cap and a six-hour retry window. Each retry reopens and verifies the exact current conversation before generation.
 - Autonomous mode connects the verified reader, Sales Engine, Humanizer, durable outbox and one-click sender for enabled routes with `language=ru`.
 
 The follow-up planner can schedule one follow-up for an unanswered seller

@@ -255,6 +255,9 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
                 store.close()
 
     async def test_post_bootstrap_inbound_retries_generation_after_provider_failure(self):
+        class ProviderExecutionError(Exception):
+            pass
+
         with tempfile.TemporaryDirectory() as temp_dir:
             store = Store(Path(temp_dir) / "worker.sqlite3")
             try:
@@ -278,17 +281,90 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
                 page = object()
                 with patch(
                     "avito_worker.humanizer.generate_chat_reply",
-                    side_effect=[RuntimeError("provider unavailable"), "Dobrý deň."],
+                    side_effect=[ProviderExecutionError("provider unavailable"), "Dobrý deň."],
                 ) as generate, patch(
                     "avito_worker.autonomous.send_autonomous_message",
                     new=AsyncMock(return_value={"status": "sent"}),
                 ) as send:
                     await handler(page, chat, listing)
+                    retry = store.autonomous_generation_retry(
+                        chat_id=chat.chat_id, source_message_id=chat.messages[-1].message_id,
+                    )
+                    self.assertEqual(retry["status"], "pending")
+                    store.db.execute(
+                        "UPDATE autonomous_generation_retries SET next_attempt_at_utc=? "
+                        "WHERE chat_id=? AND source_message_id=?",
+                        ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+                         chat.chat_id, chat.messages[-1].message_id),
+                    )
+                    due = store.due_autonomous_generation_retries(
+                        now=datetime.now(UTC), listings={listing.id: listing},
+                    )
+                    self.assertEqual(len(due), 1)
                     await handler(page, chat, listing)
                 self.assertEqual(generate.call_count, 2)
                 self.assertEqual(send.await_count, 1)
                 self.assertEqual(counts["errors"], 1)
                 self.assertEqual(counts["replies_sent"], 1)
+                retry = store.db.execute(
+                    "SELECT status,attempt_count FROM autonomous_generation_retries "
+                    "WHERE chat_id=? AND source_message_id=?",
+                    (chat.chat_id, chat.messages[-1].message_id),
+                ).fetchone()
+                self.assertEqual(tuple(retry), ("completed", 1))
+            finally:
+                store.close()
+
+    async def test_due_generation_retry_can_resume_only_its_expired_reply_window(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = Store(Path(temp_dir) / "worker.sqlite3")
+            try:
+                store.ingest([], bootstrap=True)
+                listing = Listing(
+                    id="slovak-listing", name="Slovak", language="ru",
+                    humanizer_profile="default", enabled=True,
+                    timezone="Europe/Bratislava",
+                )
+                now = datetime.now(UTC)
+                chat = Chat(
+                    chat_id="retry-only-channel", title="Slovak", listing_id=listing.id,
+                    messages=(Message(
+                        "old-but-retryable", "in", "Сколько стоит пробное занятие?",
+                        (now - timedelta(hours=8)).isoformat(),
+                    ),),
+                )
+                store.ingest([chat])
+                store.schedule_autonomous_generation_retry(
+                    chat_id=chat.chat_id,
+                    source_message_id=chat.messages[-1].message_id,
+                    listing_id=listing.id,
+                    now=now - timedelta(seconds=3),
+                    error_type="ProviderExecutionError",
+                    retry_delay_seconds=1,
+                )
+                due = store.due_autonomous_generation_retries(
+                    now=now, listings={listing.id: listing},
+                )
+                self.assertEqual([item["chat_id"] for item in due], [chat.chat_id])
+                handler, counts = make_chat_handler(
+                    store=store, listings={listing.id: listing}, provider=object(),
+                    expected_account_name="Owner",
+                )
+                with patch(
+                    "avito_worker.humanizer.generate_chat_reply",
+                    return_value="Здравствуйте, стоимость уточню по вашему вопросу.",
+                ), patch(
+                    "avito_worker.autonomous.send_autonomous_message",
+                    new=AsyncMock(return_value={"status": "sent"}),
+                ) as send:
+                    await handler(object(), chat, listing)
+                self.assertEqual(send.await_count, 1)
+                self.assertEqual(counts["replies_sent"], 1)
+                status = store.db.execute(
+                    "SELECT status FROM autonomous_generation_retries WHERE chat_id=?",
+                    (chat.chat_id,),
+                ).fetchone()[0]
+                self.assertEqual(status, "completed")
             finally:
                 store.close()
 

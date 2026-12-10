@@ -43,6 +43,8 @@ def make_chat_handler(
               "manual_review": 0, "skipped": 0, "errors": 0}
 
     async def handle(page, chat, listing):
+        retry_job = None
+        generation_in_progress = False
         counts["chats_seen"] += 1
         if (
             listing is None or listing.id != chat.listing_id or not listing.enabled
@@ -91,7 +93,22 @@ def make_chat_handler(
                     LOGGER.info("unknown_followup_reconciled outcome=%s", reconciliation)
             store.plan_observed_followups([chat], listings)
             latest = chat.messages[-1]
-            if latest.direction == "in" and not process_existing_unanswered:
+            if latest.direction == "in":
+                store.cancel_stale_autonomous_generation_retries(
+                    chat_id=chat.chat_id, latest_message_id=latest.message_id,
+                )
+                retry_job = store.autonomous_generation_retry(
+                    chat_id=chat.chat_id, source_message_id=latest.message_id,
+                )
+            retry_due = False
+            if retry_job:
+                retry_due = datetime.fromisoformat(
+                    str(retry_job["next_attempt_at_utc"])
+                ) <= datetime.now(UTC)
+                if not retry_due:
+                    counts["skipped"] += 1
+                    return
+            if latest.direction == "in" and not process_existing_unanswered and not retry_due:
                 bootstrap_row = store.db.execute(
                     "SELECT value FROM meta WHERE key='bootstrapped'"
                 ).fetchone()
@@ -115,6 +132,10 @@ def make_chat_handler(
                     counts["skipped"] += 1
                     return
             if latest.direction == "in" and requires_manual_review(latest.text):
+                store.finish_autonomous_generation_retry(
+                    chat_id=chat.chat_id, source_message_id=latest.message_id,
+                    status="cancelled",
+                )
                 store.mark_telegram_manual_review(
                     chat_id=chat.chat_id,
                     source_message_id=latest.message_id,
@@ -137,12 +158,19 @@ def make_chat_handler(
                     chat_id=chat.chat_id, source_message_id=source_id, kind=kind,
                 )
                 if existing and existing["status"] != "pending":
+                    store.finish_autonomous_generation_retry(
+                        chat_id=chat.chat_id, source_message_id=source_id,
+                    )
                     counts["skipped"] += 1
                     return
                 plan = engine.plan_reply(
                     listing, state, latest_message=latest.text, conversation=history,
                 )
                 if not plan.allowed:
+                    store.finish_autonomous_generation_retry(
+                        chat_id=chat.chat_id, source_message_id=source_id,
+                        status="cancelled",
+                    )
                     counts["skipped"] += 1
                     LOGGER.info("autonomous_reply_skipped reason=%s", plan.block_reason)
                     return
@@ -151,7 +179,9 @@ def make_chat_handler(
                 else:
                     from .humanizer import generate_chat_reply
 
+                    generation_in_progress = True
                     body = generate_chat_reply(listing, history, provider, state)
+                    generation_in_progress = False
             else:
                 kind = "followup"
                 source_id = latest.message_id
@@ -196,6 +226,10 @@ def make_chat_handler(
                     else None
                 ),
             )
+            if kind == "reply":
+                store.finish_autonomous_generation_retry(
+                    chat_id=chat.chat_id, source_message_id=source_id,
+                )
             if kind == "followup":
                 store.finish_followup_plan(chat.chat_id, source_id)
             if result.get("status") == "sent":
@@ -245,6 +279,25 @@ def make_chat_handler(
                 )
             else:
                 LOGGER.error("autonomous_chat_error type=%s", type(exc).__name__)
+            if latest is not None and latest.direction == "in" and generation_in_progress:
+                if type(exc).__name__ == "ProviderExecutionError":
+                    retry = store.schedule_autonomous_generation_retry(
+                        chat_id=chat.chat_id,
+                        source_message_id=latest.message_id,
+                        listing_id=listing.id,
+                        now=datetime.now(UTC),
+                        error_type=type(exc).__name__,
+                    )
+                    LOGGER.warning(
+                        "autonomous_reply_generation_retry status=%s attempt=%s next_attempt=%s",
+                        retry["status"], retry["attempt_count"],
+                        retry["next_attempt_at_utc"],
+                    )
+                elif retry_job:
+                    store.finish_autonomous_generation_retry(
+                        chat_id=chat.chat_id, source_message_id=latest.message_id,
+                        status="cancelled",
+                    )
             if latest is not None and latest.direction == "out":
                 attempt = store.autonomous_send_item(
                     chat_id=chat.chat_id,
@@ -300,8 +353,21 @@ def _load_humanizer_environment() -> None:
 
 
 def create_provider():
-    """Use the configured Humanizer provider chain without exposing its secrets."""
+    """Prefer the authenticated OpenCode account, then use configured HTTP fallbacks."""
     _load_humanizer_environment()
-    from humanizer_framework import default_provider
+    from humanizer_framework.providers.cli import OpenCodeCLIProvider
+    from humanizer_framework.providers.default_chain import default_provider
+    from humanizer_framework.providers.harness import HarnessProvider
 
-    return default_provider()
+    model = os.environ.get("HUMANIZER_OPENCODE_MODEL", "openai/gpt-6.2-sol").strip()
+    if not model.startswith("openai/"):
+        raise ValueError("HUMANIZER_OPENCODE_MODEL must use an OpenAI OpenCode model")
+    timeout = int(os.environ.get("HUMANIZER_OPENCODE_TIMEOUT", "45"))
+    executable = os.environ.get("HUMANIZER_OPENCODE_EXECUTABLE", "opencode")
+    openai_account = OpenCodeCLIProvider(
+        model=model,
+        executable=executable,
+        timeout_seconds=timeout,
+        strip_proxy_environment=True,
+    )
+    return HarnessProvider([openai_account, default_provider()])

@@ -141,6 +141,22 @@ CREATE TABLE IF NOT EXISTS autonomous_outbox (
     UNIQUE(chat_id,source_message_id,kind),
     FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
 );
+CREATE TABLE IF NOT EXISTS autonomous_generation_retries (
+    chat_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    listing_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','completed','cancelled','exhausted')),
+    attempt_count INTEGER NOT NULL CHECK(attempt_count >= 1),
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL,
+    next_attempt_at_utc TEXT,
+    expires_at_utc TEXT NOT NULL,
+    last_error_type TEXT NOT NULL,
+    PRIMARY KEY(chat_id,source_message_id),
+    FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
+);
+CREATE INDEX IF NOT EXISTS autonomous_generation_retries_due_idx
+ON autonomous_generation_retries(status,next_attempt_at_utc,expires_at_utc);
 CREATE TABLE IF NOT EXISTS chat_welcome_outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id TEXT NOT NULL UNIQUE REFERENCES chats(chat_id),
@@ -1021,6 +1037,185 @@ class Store:
             return None
         keys = ("id", "chat_id", "source_message_id", "kind", "body", "body_sha256", "status")
         return dict(zip(keys, row))
+
+    def autonomous_generation_retry(
+        self, *, chat_id: str, source_message_id: str, now: datetime | None = None
+    ) -> dict[str, object] | None:
+        """Return retry metadata for one exact, still-current inbound message."""
+        now = now or datetime.now(UTC)
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        now_utc = now.astimezone(UTC).isoformat()
+        with self.db:
+            row = self.db.execute(
+                "SELECT r.chat_id,r.source_message_id,r.listing_id,r.status,r.attempt_count,"
+                "r.created_at_utc,r.updated_at_utc,r.next_attempt_at_utc,r.expires_at_utc,"
+                "r.last_error_type,c.last_observed_message_id,c.listing_id "
+                "FROM autonomous_generation_retries r JOIN chats c ON c.chat_id=r.chat_id "
+                "WHERE r.chat_id=? AND r.source_message_id=?",
+                (chat_id, source_message_id),
+            ).fetchone()
+            if not row or row[3] != "pending":
+                return None
+            if row[8] <= now_utc:
+                self.db.execute(
+                    "UPDATE autonomous_generation_retries SET status='exhausted',"
+                    "next_attempt_at_utc=NULL,updated_at_utc=? "
+                    "WHERE chat_id=? AND source_message_id=? AND status='pending'",
+                    (now_utc, chat_id, source_message_id),
+                )
+                return None
+            if row[10] != source_message_id or row[11] != row[2]:
+                self.db.execute(
+                    "UPDATE autonomous_generation_retries SET status='cancelled',"
+                    "next_attempt_at_utc=NULL,updated_at_utc=? "
+                    "WHERE chat_id=? AND source_message_id=? AND status='pending'",
+                    (now_utc, chat_id, source_message_id),
+                )
+                return None
+        keys = (
+            "chat_id", "source_message_id", "listing_id", "status", "attempt_count",
+            "created_at_utc", "updated_at_utc", "next_attempt_at_utc", "expires_at_utc",
+            "last_error_type",
+        )
+        return dict(zip(keys, row[:10]))
+
+    def cancel_stale_autonomous_generation_retries(
+        self, *, chat_id: str, latest_message_id: str, now: datetime | None = None
+    ) -> int:
+        """Cancel retries when a newer stable message supersedes their source."""
+        now = now or datetime.now(UTC)
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        with self.db:
+            return self.db.execute(
+                "UPDATE autonomous_generation_retries SET status='cancelled',"
+                "next_attempt_at_utc=NULL,updated_at_utc=? "
+                "WHERE chat_id=? AND status='pending' AND source_message_id<>?",
+                (now.astimezone(UTC).isoformat(), chat_id, latest_message_id),
+            ).rowcount
+
+    def schedule_autonomous_generation_retry(
+        self,
+        *,
+        chat_id: str,
+        source_message_id: str,
+        listing_id: str,
+        now: datetime,
+        error_type: str,
+        retry_delay_seconds: int = 120,
+        retry_ttl_seconds: int = 21600,
+        max_attempts: int = 5,
+    ) -> dict[str, object]:
+        """Persist a bounded generation retry; this never retries an Avito click."""
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        if retry_delay_seconds < 1 or retry_ttl_seconds < 1 or max_attempts < 1:
+            raise ValueError("retry settings must be positive")
+        now_utc = now.astimezone(UTC)
+        now_text = now_utc.isoformat()
+        safe_error = error_type if error_type.isidentifier() else "ProviderExecutionError"
+        with self.db:
+            existing = self.db.execute(
+                "SELECT status,attempt_count,created_at_utc,expires_at_utc "
+                "FROM autonomous_generation_retries WHERE chat_id=? AND source_message_id=?",
+                (chat_id, source_message_id),
+            ).fetchone()
+            if existing and existing[0] != "pending":
+                return {"status": existing[0], "attempt_count": existing[1], "next_attempt_at_utc": None}
+            if existing:
+                attempt_count = int(existing[1]) + 1
+                created_at = existing[2]
+                expires_at = existing[3]
+            else:
+                attempt_count = 1
+                created_at = now_text
+                expires_at = (now_utc + timedelta(seconds=retry_ttl_seconds)).isoformat()
+            if attempt_count >= max_attempts or expires_at <= now_text:
+                status = "exhausted"
+                next_at = None
+            else:
+                status = "pending"
+                delay = retry_delay_seconds if attempt_count == 1 else min(
+                    retry_delay_seconds * (2 ** (attempt_count - 1)), 900
+                )
+                next_at = (now_utc + timedelta(seconds=delay)).isoformat()
+            self.db.execute(
+                "INSERT INTO autonomous_generation_retries"
+                "(chat_id,source_message_id,listing_id,status,attempt_count,created_at_utc,"
+                "updated_at_utc,next_attempt_at_utc,expires_at_utc,last_error_type) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(chat_id,source_message_id) DO UPDATE SET "
+                "listing_id=excluded.listing_id,status=excluded.status,"
+                "attempt_count=excluded.attempt_count,updated_at_utc=excluded.updated_at_utc,"
+                "next_attempt_at_utc=excluded.next_attempt_at_utc,"
+                "last_error_type=excluded.last_error_type",
+                (chat_id, source_message_id, listing_id, status, attempt_count, created_at,
+                 now_text, next_at, expires_at, safe_error),
+            )
+        return {"status": status, "attempt_count": attempt_count, "next_attempt_at_utc": next_at}
+
+    def due_autonomous_generation_retries(
+        self, *, now: datetime, listings: dict, limit: int = 100
+    ) -> list[dict[str, object]]:
+        """Force fresh verification of exact chats whose generation retry is due."""
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        now_text = now.astimezone(UTC).isoformat()
+        with self.db:
+            self.db.execute(
+                "UPDATE autonomous_generation_retries SET status='exhausted',"
+                "next_attempt_at_utc=NULL,updated_at_utc=? "
+                "WHERE status='pending' AND expires_at_utc<=?",
+                (now_text, now_text),
+            )
+            self.db.execute(
+                "UPDATE autonomous_generation_retries SET status='cancelled',"
+                "next_attempt_at_utc=NULL,updated_at_utc=? WHERE status='pending' AND NOT EXISTS("
+                "SELECT 1 FROM chats c WHERE c.chat_id=autonomous_generation_retries.chat_id "
+                "AND c.listing_id=autonomous_generation_retries.listing_id "
+                "AND c.last_observed_message_id=autonomous_generation_retries.source_message_id)",
+                (now_text,),
+            )
+        rows = self.db.execute(
+            "SELECT chat_id,source_message_id,listing_id,attempt_count,next_attempt_at_utc "
+            "FROM autonomous_generation_retries WHERE status='pending' "
+            "AND next_attempt_at_utc<=? AND expires_at_utc>? "
+            "ORDER BY next_attempt_at_utc,chat_id LIMIT ?",
+            (now_text, now_text, limit),
+        ).fetchall()
+        result = []
+        for chat_id, source_id, listing_id, attempts, due_at in rows:
+            listing = listings.get(listing_id)
+            if listing is None or listing.id != listing_id or not listing.enabled:
+                continue
+            result.append({
+                "chat_id": chat_id,
+                "source_message_id": source_id,
+                "listing_id": listing_id,
+                "attempt_count": attempts,
+                "next_attempt_at_utc": due_at,
+                "requires_fresh_verification": True,
+            })
+        return result
+
+    def finish_autonomous_generation_retry(
+        self, *, chat_id: str, source_message_id: str, status: str = "completed",
+        now: datetime | None = None,
+    ) -> bool:
+        """Close a generation retry after send or a deterministic refusal."""
+        if status not in {"completed", "cancelled", "exhausted"}:
+            raise ValueError("invalid terminal generation retry status")
+        now = now or datetime.now(UTC)
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE autonomous_generation_retries SET status=?,next_attempt_at_utc=NULL,"
+                "updated_at_utc=? WHERE chat_id=? AND source_message_id=? AND status='pending'",
+                (status, now.astimezone(UTC).isoformat(), chat_id, source_message_id),
+            )
+        return cursor.rowcount == 1
 
     def _enqueue_telegram_reply(self, chat_id: str, source_message_id: str,
                                 kind: str, body: str, now: str) -> None:
