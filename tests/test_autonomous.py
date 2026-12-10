@@ -73,6 +73,28 @@ class GeneratedMessageGuardTests(unittest.TestCase):
                 "Когда вам удобно? Напишите также свой Telegram.", kind="reply"
             )
 
+    def test_followup_rejects_exact_time_and_semicolons(self):
+        with self.assertRaisesRegex(OperationBlocked, "exact time"):
+            validate_generated_body(
+                "Здравствуйте! Давайте спишемся в Telegram завтра в 17:00",
+                kind="followup",
+            )
+        with self.assertRaisesRegex(OperationBlocked, "exact time"):
+            validate_generated_body(
+                "Здравствуйте! Давайте выберем в Telegram, завтра в 17:00",
+                kind="reply",
+            )
+        with self.assertRaisesRegex(OperationBlocked, "exact time"):
+            validate_generated_body(
+                "Здравствуйте! Давайте спишемся в Telegram завтра в 17 часов",
+                kind="followup",
+            )
+        with self.assertRaisesRegex(OperationBlocked, "semicolon"):
+            validate_generated_body(
+                "Здравствуйте! Завтра удобно; напишите свой Telegram",
+                kind="followup",
+            )
+
     def test_russian_output_guard_rejects_non_russian_text(self):
         for body in (
             "Thank you. Please tell me when you are available.",

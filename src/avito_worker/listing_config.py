@@ -23,6 +23,7 @@ class Offer:
     pair_price_unit: str | None = None
     trial_available: bool | None = None
     trial_free: bool | None = None
+    trial_format: str | None = None
     trial_duration_minutes: int | None = None
     platform: str | None = None
     contact_policy: str = "none"
@@ -139,7 +140,7 @@ def _parse_offer(raw, facts: dict) -> Offer:
         raise ValueError("pair price must be lower than a configured individual price")
 
     trial = raw.get("trial", {})
-    if not isinstance(trial, dict) or set(trial) - {"available", "free", "duration_minutes"}:
+    if not isinstance(trial, dict) or set(trial) - {"available", "free", "format", "duration_minutes"}:
         raise ValueError("invalid trial offer")
     trial_available = trial.get("available")
     trial_free = trial.get("free")
@@ -149,6 +150,12 @@ def _parse_offer(raw, facts: dict) -> Offer:
         raise ValueError("invalid trial price")
     if trial_free is True and trial_available is not True:
         raise ValueError("a free trial must be explicitly available")
+    trial_format = trial.get("format")
+    if trial_format is not None and (
+        not isinstance(trial_format, str)
+        or trial_format not in {"individual", "pair", "group"}
+    ):
+        raise ValueError("invalid trial format")
     trial_duration = _optional_positive_int(
         trial.get("duration_minutes"), "trial duration"
     )
@@ -185,6 +192,7 @@ def _parse_offer(raw, facts: dict) -> Offer:
         pair_price_unit=pair_unit,
         trial_available=trial_available,
         trial_free=trial_free,
+        trial_format=trial_format,
         trial_duration_minutes=trial_duration,
         platform=platform,
         contact_policy=contact_policy,

@@ -179,11 +179,13 @@ is visible.
 The dynamic packet combines the listing's approved facts and offer with trusted per-chat state: sales stage, goal/level when known, quoted/accepted price, whether a counteroffer was used, checked availability, confirmed trial slot, verified client timezone, contact state, refusal/opt-out and manual-review flags. For direct price, trial, scheduling, price-objection, refusal and opt-out signals, Sales Engine checks the latest inbound message with conservative rules; otherwise it falls back to the stored sales stage. The Sales Engine decides the next action; Humanizer only writes the message for that action.
 
 For the enabled Slovak persona, the first substantive reply asks about the
-customer's goal when it is not already clear and requests the customer's own
-Telegram username. A direct price question gets the configured exact price.
-After an unanswered individual-price quote, the one scheduled follow-up may
-offer a configured pair rate; that offer is kept out of other replies. Telegram
-is not combined with a scheduling request.
+customer's goal when it is not already clear. A direct price question gets the
+configured exact price; a pair rate, when configured, is identified as a regular
+lesson option and kept distinct from the free individual trial. The one scheduled
+follow-up asks whether tomorrow works for a free one-to-one trial. Scheduling
+questions move exact time selection to Telegram without proposing a slot in
+Avito. Generated copy rejects exact times and semicolons and strips a final
+full stop.
 
 For a redacted example of the exact request structure prepared from a live,
 verified conversation (without calling the provider), see the live run report.

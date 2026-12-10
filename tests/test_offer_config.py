@@ -34,7 +34,10 @@ class OfferConfigTests(unittest.TestCase):
                 "price_rub": 987,
                 "price_unit": None,
                 "price_policy": "on_request",
-                "trial": {"available": True, "free": True, "duration_minutes": None},
+                "trial": {
+                    "available": True, "free": True,
+                    "format": "individual", "duration_minutes": None,
+                },
                 "contact": {"policy": "ask_client", "channel": "Telegram"},
             },
             voice={
@@ -47,6 +50,7 @@ class OfferConfigTests(unittest.TestCase):
         self.assertEqual(listing.offer.price_policy, "on_request")
         self.assertTrue(listing.offer.trial_available)
         self.assertTrue(listing.offer.trial_free)
+        self.assertEqual(listing.offer.trial_format, "individual")
         self.assertEqual(listing.offer.contact_policy, "ask_client")
         self.assertEqual(listing.offer.contact_channel, "Telegram")
         self.assertEqual(listing.voice_description, "Коротко и естественно")

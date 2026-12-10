@@ -39,7 +39,7 @@ class FollowupPersonaTests(unittest.TestCase):
                 provider=object(),
             )
 
-        self.assertEqual(result, "Здравствуйте! Пожалуйста, расскажите, что именно хотите изучать.")
+        self.assertEqual(result, "Здравствуйте! Пожалуйста, расскажите, что именно хотите изучать")
         self.assertEqual(len(prompts), 2)
         self.assertTrue(any("Предыдущий вариант не прошёл проверку языка" in rule for rule in prompts[1]))
 

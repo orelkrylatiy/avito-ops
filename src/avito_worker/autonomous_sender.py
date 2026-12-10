@@ -144,12 +144,31 @@ def validate_generated_body(body: str, *, kind: str, language: str = "ru") -> No
         raise OperationBlocked("A follow-up must begin with a Russian greeting.")
     if body.count("?") > 1:
         raise OperationBlocked("Generated message contains more than one question.")
+    if ";" in body:
+        raise OperationBlocked("Generated message contains a semicolon.")
+    exact_time = re.search(
+        r"\b(?:в|к)\s*(?:[01]?\d|2[0-3])"
+        r"(?::[0-5]\d|\s*(?:час(?:а|ов)?|ч\b))\b|"
+        r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b|"
+        r"\bс\s*(?:[01]?\d|2[0-3])\s*(?:до|[-—])\s*(?:[01]?\d|2[0-3])\b",
+        body,
+        re.IGNORECASE,
+    )
+    if exact_time:
+        raise OperationBlocked("Generated message must not propose an exact time.")
     sentence_limit = 2 if kind == "followup" else 4
     if len(re.findall(r"[.!?](?=\s|$|[)\]])", body)) > sentence_limit:
         raise OperationBlocked(
             f"Generated {kind} contains more than {sentence_limit} sentences."
         )
-    if _SCHEDULE_CTA.search(body) and _CONTACT_CTA.search(body):
+    is_telegram_handoff = re.search(
+        r"(?:в|через)\s+(?:телеграм(?:е|у)?|telegram)(?:\s|[,.;!?]|$)|"
+        r"(?:telegram|телеграм\w*).{0,30}username|"
+        r"(?:username|юзернейм).{0,30}(?:telegram|телеграм\w*)",
+        body,
+        re.IGNORECASE,
+    )
+    if _SCHEDULE_CTA.search(body) and _CONTACT_CTA.search(body) and not is_telegram_handoff:
         raise OperationBlocked("Generated message combines scheduling and contact requests.")
 
 

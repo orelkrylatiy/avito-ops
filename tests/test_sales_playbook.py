@@ -45,6 +45,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                 price_policy="on_request",
                 trial_available=True,
                 trial_free=True,
+                trial_format="individual",
                 contact_policy="ask_client",
                 contact_channel="номер телефона или Telegram username",
             ),
@@ -85,7 +86,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("987 ₽", rules)
         self.assertIn("единица измерения не подтверждена", rules)
         self.assertIn("Длительность пробного не подтверждена", rules)
-        self.assertIn("только эти окна", rules)
+        self.assertIn("не перечисляй конкретные слоты", rules)
         self.assertIn("Google Meet", rules)
         self.assertIn("Sales Engine приложения", rules)
 
@@ -118,7 +119,9 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         request = build_humanizer_request(listing, conversation, plan)
         self.assertIs(request.ask_question_override, True)
-        self.assertEqual(request.context, plan.context)
+        self.assertEqual(request.context["sales_decision"], plan.context["sales_decision"])
+        self.assertIsNone(request.context["availability"])
+        self.assertEqual(request.context["conversation_state"]["available_slots"], [])
         self.assertEqual(request.business_rules, list(plan.business_rules))
         self.assertIn("Всегда отвечай клиенту на русском языке", "\n".join(request.business_rules))
         self.assertEqual(request.message_type.value, plan.message_type)
@@ -131,7 +134,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("Позиционирование выбранной персоны", rendered)
         self.assertIn("преподаватель примерного языка", rendered)
         self.assertIn("coordinate_time", rendered)
-        self.assertIn("только эти окна", rendered)
+        self.assertIn("не перечисляй конкретные слоты", rendered)
 
     def test_invalid_format_generation_uses_the_approved_short_fallback(self):
         listing = replace(
@@ -164,7 +167,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("занятия проходят онлайн", result)
         self.assertIn("учебникам и презентациям", result)
         self.assertEqual(result.count("?"), 1)
-        self.assertLessEqual(result.count("."), 1)
+        self.assertFalse(result.endswith("."))
+        self.assertNotIn(";", result)
 
     def test_invalid_group_price_generation_uses_only_configured_rates(self):
         listing = replace(
@@ -203,7 +207,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("больше двух человек нужно уточнить", result)
         self.assertIn("Пробное бесплатное", result)
         self.assertEqual(result.count("?"), 1)
-        self.assertLessEqual(result.count("."), 1)
+        self.assertFalse(result.endswith("."))
+        self.assertNotIn(";", result)
 
     def test_timezone_followup_also_answers_unanswered_group_price(self):
         listing = replace(
@@ -304,7 +309,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         )
         rules = "\n".join(plan.business_rules)
         self.assertEqual(plan.action, "offer_trial")
-        self.assertIn("Не проси телефон или Telegram", rules)
+        self.assertIn("Не проси внешний контакт", rules)
         self.assertNotIn("Задай вопрос о цели", rules)
 
     def test_goal_acknowledgement_does_not_echo_and_offers_next_day_trial(self):
@@ -331,8 +336,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             plan,
         )
         response = (
-            "Здравствуйте! Давайте поставим бесплатное пробное занятие завтра, "
-            "7 декабря в 16:00 по мск. Вам удобно?"
+            "Здравствуйте! Вам удобно провести бесплатное индивидуальное пробное "
+            "завтра? Если да, давайте выберем время в Telegram"
         )
         from humanizer_framework.grounding import validate_grounding
         from avito_worker.humanizer import _validate_action_copy
@@ -342,11 +347,9 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         rules = "\n".join(plan.business_rules)
         self.assertIn("Не копируй, не цитируй и не пересказывай формулировку", rules)
         self.assertIn("коротко и доброжелательно", rules)
-        self.assertIn(
-            "Давайте поставим бесплатное пробное занятие завтра, 7 декабря в 16:00 по мск",
-            rules,
-        )
-        self.assertIn("Не проси телефон или Telegram", rules)
+        self.assertIn("бесплатное индивидуальное пробное завтра", rules)
+        self.assertNotIn("7 декабря в 16:00", rules)
+        self.assertIn("предложи списаться в Telegram", rules)
 
     def test_deferred_client_is_not_asked_to_choose_time_or_wait_for_availability_check(self):
         listing = self.listing(trial_schedule=self.trial_schedule())
@@ -363,15 +366,15 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.action, "continue_after_quote")
         self.assertEqual(plan.context["sales_decision"]["buyer_intent"], "deferred")
         self.assertIn("Не спрашивай сейчас удобное время", rules)
-        self.assertIn("конкретный слот только из trial_schedule", rules)
+        self.assertIn("выбрать удобное время в Telegram", rules)
 
         reply = generate_chat_reply(listing, conversation, provider=None)
-        self.assertIn("Напишите завтра", reply)
-        self.assertIn("конкретное свободное время", reply)
+        self.assertIn("Когда будете готовы", reply)
+        self.assertIn("удобное время в Telegram", reply)
         self.assertNotIn("проверю", reply.casefold())
         self.assertNotIn("какое время", reply.casefold())
 
-    def test_short_price_followup_offers_a_configured_slot_without_checking(self):
+    def test_short_price_followup_asks_about_tomorrow_and_moves_scheduling_to_telegram(self):
         offer = replace(
             self.listing().offer,
             price_rub=1234,
@@ -382,6 +385,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             trial_free=True,
         )
         listing = self.listing(
+            follow_up_enabled=True,
             trial_schedule=self.trial_schedule(),
             offer=offer,
             pair_price_followup_template=(
@@ -390,19 +394,67 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                 "{trial_slot}. Вам удобно?"
             ),
         )
-        body = generate_followup(
-            listing,
-            [("user", "Сколько стоит занятие?"),
-             ("assistant", "Индивидуально 1234 ₽ за час.")],
-            provider=None,
-        )
-        self.assertTrue(body.startswith("Здравствуйте"))
-        self.assertIn("987 ₽ за час", body)
-        self.assertIn("пробное бесплатное", body)
-        self.assertRegex(body, r"завтра, .* в (14|15|16|17|18):00 по мск")
-        self.assertNotIn("проверю", body.casefold())
+        class Result(str):
+            valid = True
 
-    def test_trial_invitation_template_fallback_handles_invalid_generated_copy(self):
+        class FakeFramework:
+            def __init__(self, **_kwargs):
+                pass
+
+            def generate(self, request):
+                rules = "\n".join(request.business_rules)
+                self.rules = rules
+                return Result(
+                    "Здравствуйте! Вам удобно провести бесплатное индивидуальное "
+                    "пробное завтра? Если да, пришлите свой Telegram username, "
+                    "и там выберем время."
+                )
+
+        with patch("humanizer_framework.CommunicationFramework", FakeFramework):
+            body = generate_followup(
+                listing,
+                [("user", "Сколько стоит занятие?"),
+                 ("assistant", "Индивидуально 1234 ₽ за час.")],
+                provider=None,
+            )
+        self.assertTrue(body.startswith("Здравствуйте"))
+        self.assertIn("индивидуальное пробное завтра", body)
+        self.assertIn("Telegram", body)
+        self.assertNotRegex(body, r"\b\d{1,2}:\d{2}\b")
+        self.assertNotIn(";", body)
+        self.assertFalse(body.endswith("."))
+
+    def test_time_question_routes_exact_scheduling_to_telegram(self):
+        listing = self.listing(trial_schedule=self.trial_schedule())
+        plan = SalesEngine().plan_reply(
+            listing, SalesRuntimeContext(preferred_time="17:00"),
+            latest_message="Когда можно провести пробное?",
+            conversation=[("user", "Когда можно провести пробное?")],
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertNotIn("trial_proposal", rules)
+        self.assertIn("предложи перейти в Telegram", rules)
+        self.assertNotIn(":00", rules)
+        request = build_humanizer_request(
+            listing, [("user", "Когда можно провести пробное?")], plan,
+        )
+        self.assertIsNone(request.context["conversation_state"]["preferred_time"])
+
+    def test_scheduling_followup_routes_to_telegram_without_slot(self):
+        listing = self.listing(follow_up_enabled=True, trial_schedule=self.trial_schedule())
+        plan = SalesEngine().plan_followup(
+            listing, SalesRuntimeContext(),
+            [("user", "Можно завтра в 17:00?"),
+             ("assistant", "Давайте уточним расписание")],
+        )
+        rules = "\n".join(plan.business_rules)
+        self.assertTrue(plan.allowed)
+        self.assertEqual(plan.context["sales_decision"]["buyer_intent"], "scheduling_question")
+        self.assertIsNone(plan.context["trial_proposal"])
+        self.assertIn("выбрать время в Telegram", rules)
+        self.assertNotIn("17:00", rules)
+
+    def test_trial_invitation_fallback_uses_tomorrow_and_telegram_not_a_specific_slot(self):
         now = datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
         template = (
             "Здравствуйте, давайте попробуем поставить {trial_wording} "
@@ -423,7 +475,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             valid = True
 
             def __str__(self):
-                return "Здравствуйте! Давайте начнем. Это второе предложение. И это третье."
+                return "Здравствуйте! Давайте начнем; это второе предложение. И это третье."
 
         class InvalidFramework:
             calls = 0
@@ -442,11 +494,11 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         ):
             result = generate_chat_reply(listing, conversation, provider=object())
         self.assertEqual(framework.calls, 2)
-        self.assertEqual(
-            result,
-            "Здравствуйте, давайте попробуем поставить бесплатное пробное занятие "
-            "завтра, 7 декабря в 16:00 по мск. Вам удобно?",
-        )
+        self.assertIn("индивидуальное пробное занятие завтра", result)
+        self.assertIn("Telegram", result)
+        self.assertNotRegex(result, r"\b\d{1,2}:\d{2}\b")
+        self.assertNotIn(";", result)
+        self.assertFalse(result.endswith("."))
 
     def test_trial_confirmation_price_approval_then_contact_is_required(self):
         listing = self.listing(
@@ -550,7 +602,12 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             "завтра, 5 декабря в 14:00 по мск",
         )
         rules = "\n".join(plan.business_rules)
-        self.assertIn("Не предлагай сегодня или более поздние дни", rules)
+        self.assertNotIn("5 декабря в 14:00", rules)
+        request = build_humanizer_request(
+            listing, [("user", "Хочу учить словацкий для работы")], plan,
+        )
+        self.assertIsNone(request.context["trial_proposal"])
+        self.assertIn("бесплатное индивидуальное пробное завтра", "\n".join(request.business_rules))
 
     def test_teacher_telegram_is_shared_only_when_client_asks(self):
         listing = self.listing(offer=replace(
@@ -834,7 +891,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             SalesRuntimeContext(availability_status="none", stage="scheduling"),
         )
         self.assertEqual(plan.context["conversation_state"]["available_slots"], [])
-        self.assertIn("свободных окон нет", "\n".join(plan.business_rules))
+        self.assertIn("не содержит свободных окон", "\n".join(plan.business_rules))
 
     def test_configured_next_day_window_is_offered_when_client_asks_to_book(self):
         plan = SalesEngine().plan_reply(
@@ -842,8 +899,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             SalesRuntimeContext(stage="scheduling"),
         )
         rules = "\n".join(plan.business_rules)
-        self.assertIn("завтра подтверждено окно 14:00-19:00 Europe/Moscow", rules)
-        self.assertIn("Не предлагай время вне окна", rules)
+        self.assertIn("Для записи на завтра доступность подтверждена", rules)
+        self.assertIn("Не называй клиенту точное время или диапазон", rules)
 
     def test_invalid_runtime_state_is_rejected(self):
         for kwargs, error in (
@@ -953,7 +1010,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(plan.objective, "one_soft_followup")
         rules = "\n".join(plan.business_rules)
         self.assertIn("Общая стратегия продаж из приватной конфигурации", rules)
-        self.assertIn("Не проси сейчас назвать время", rules)
+        self.assertIn("Не проси выбирать точное время в Авито", rules)
         self.assertNotIn("Проверенные свободные окна", rules)
 
     def test_price_reply_includes_pair_price_but_followup_stays_sales_focused(self):
@@ -990,6 +1047,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("pair_price_rub", price_followup.context["offer"])
         self.assertNotIn("не ответил на индивидуальную цену", "\n".join(price_followup.business_rules))
         self.assertIn("не напоминай об игнорировании", "\n".join(price_followup.business_rules))
+        self.assertNotIn("вариант занятий в паре", "\n".join(price_followup.business_rules))
 
         unrelated_followup = engine.plan_followup(
             listing, SalesRuntimeContext(),
@@ -1027,7 +1085,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertEqual(result["provider"], "mock")
         self.assertEqual(
             result["text"],
-            "Здравствуйте! Да, пробное занятие бесплатное.",
+            "Здравствуйте! Да, пробное занятие бесплатное",
         )
         self.assertFalse(result["sent"])
         import json
