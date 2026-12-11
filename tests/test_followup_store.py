@@ -139,12 +139,16 @@ class FollowupStoreTests(unittest.TestCase):
             store.ingest([first], bootstrap=True)
             args = dict(chat_id='chat', listing=listing, outbound_message_id='out1', history_complete=True, latest_message_id='out1', eligible=True)
             self.assertTrue(store.plan_followup(**args))
+            store.reserve_autonomous_send(
+                chat_id='chat', source_message_id='out1', kind='followup', body='Привет, попробуем занятие?'
+            )
             store.close()
             store = Store(path)
             self.assertFalse(store.plan_followup(**args))
             latest = Chat('chat', 'client', first.messages + (Message('out2', 'out', 'Additional detail', '2026-11-29T12:04:00+00:00'),), listing_id='1')
             store.ingest([latest])
             self.assertEqual(store.db.execute("SELECT status FROM followup_plans WHERE outbound_message_id='out1'").fetchone()[0], 'cancelled')
+            self.assertEqual(store.db.execute("SELECT status FROM autonomous_outbox WHERE source_message_id='out1' AND kind='followup'").fetchone()[0], 'cancelled')
             self.assertTrue(store.plan_followup(**(args | {'outbound_message_id': 'out2', 'latest_message_id': 'out2'})))
             self.assertEqual(store.db.execute("SELECT COUNT(*) FROM followup_plans WHERE status='pending'").fetchone()[0], 1)
             store.close()

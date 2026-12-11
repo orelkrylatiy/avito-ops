@@ -562,7 +562,7 @@ class Store:
                 "SELECT 1 FROM conversation_followup_attempts WHERE chat_id=? LIMIT 1",
                 (chat.chat_id,),
             ).fetchone():
-                self.cancel_followups(chat.chat_id)
+                self.cancel_followups(chat.chat_id, reason="attempt_already_recorded")
                 continue
             if self.db.execute(
                 "SELECT 1 FROM autonomous_outbox WHERE chat_id=? AND kind='followup' "
@@ -614,12 +614,13 @@ class Store:
                         source_message_id=outbound.message_id,
                     )
                     self.finish_followup_plan(chat.chat_id, outbound.message_id)
+                LOGGER.info("followup_plan_skipped reason=%s", plan.block_reason or "ineligible")
                 continue
             delay_minutes = (
                 10 if engine.is_price_answer_waiting_for_reply(listing, state, conversation)
                 else listing.follow_up_delay_minutes
             )
-            if self.plan_followup(
+            created = self.plan_followup(
                 chat_id=chat.chat_id,
                 listing=listing,
                 outbound_message_id=outbound.message_id,
@@ -627,17 +628,36 @@ class Store:
                 latest_message_id=outbound.message_id,
                 eligible=True,
                 delay_minutes=delay_minutes,
-            ):
+            )
+            if created:
                 planned += 1
+                row = self.db.execute(
+                    "SELECT scheduled_at_utc FROM followup_plans "
+                    "WHERE chat_id=? AND outbound_message_id=?",
+                    (chat.chat_id, outbound.message_id),
+                ).fetchone()
+                LOGGER.info("followup_plan_created delay_minutes=%d scheduled_at_utc=%s",
+                            delay_minutes, row[0] if row else "unknown")
         return planned
 
-    def cancel_followups(self, chat_id: str) -> int:
+    def cancel_followups(self, chat_id: str, *, reason: str = "unspecified") -> int:
         """Cancel pending plans after inbound, opt-out, or manual intervention."""
         with self.db:
-            return self.db.execute(
+            plans = self.db.execute(
                 "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
                 (chat_id,),
             ).rowcount
+            outbox = self.db.execute(
+                "UPDATE autonomous_outbox SET status='cancelled' "
+                "WHERE chat_id=? AND kind='followup' AND status='pending' "
+                "AND source_message_id IN (SELECT outbound_message_id FROM followup_plans "
+                "WHERE chat_id=? AND status='cancelled')",
+                (chat_id, chat_id),
+            ).rowcount
+            count = max(plans, outbox)
+        if count:
+            LOGGER.info("followup_plan_cancelled count=%d reason=%s", count, reason)
+        return count
 
     def finish_followup_plan(self, chat_id: str, outbound_message_id: str) -> bool:
         """Close a one-shot plan after its single attempt, including unknown outcomes."""
@@ -688,6 +708,8 @@ class Store:
                            'requires_fresh_verification': True})
             if len(result) == 100:
                 break
+        if result:
+            LOGGER.info("followup_due_candidates count=%d", len(result))
         return result
 
     def unknown_followup_candidates(
@@ -1361,11 +1383,20 @@ class Store:
                     (chat.messages[-1].message_id if chat.messages else None, chat.chat_id),
                 )
                 if not bootstrap and chat.messages:
-                    self.db.execute(
+                    cancelled = self.db.execute(
                         "UPDATE followup_plans SET status='cancelled' "
                         "WHERE chat_id=? AND status='pending' AND outbound_message_id<>?",
                         (chat.chat_id, chat.messages[-1].message_id),
-                    )
+                    ).rowcount
+                    if cancelled:
+                        self.db.execute(
+                            "UPDATE autonomous_outbox SET status='cancelled' "
+                            "WHERE chat_id=? AND kind='followup' AND status='pending' "
+                            "AND source_message_id<>?",
+                            (chat.chat_id, chat.messages[-1].message_id),
+                        )
+                        LOGGER.info("followup_plan_cancelled count=%d reason=latest_message_changed",
+                                    cancelled)
                 fresh_ids: set[str] = set()
                 for msg in chat.messages:
                     cursor = self.db.execute(
@@ -1398,10 +1429,18 @@ class Store:
                                     "VALUES (?,?,?,'pending',?)",
                                     (chat.chat_id, msg.message_id, key, now),
                                 )
-                            self.db.execute(
+                            cancelled = self.db.execute(
                                 "UPDATE followup_plans SET status='cancelled' WHERE chat_id=? AND status='pending'",
                                 (chat.chat_id,),
-                            )
+                            ).rowcount
+                            if cancelled:
+                                self.db.execute(
+                                    "UPDATE autonomous_outbox SET status='cancelled' "
+                                    "WHERE chat_id=? AND kind='followup' AND status='pending'",
+                                    (chat.chat_id,),
+                                )
+                                LOGGER.info("followup_plan_cancelled count=%d reason=buyer_message",
+                                            cancelled)
                             for contact_type, contact_value in extract_contacts(msg.text):
                                 self.db.execute(
                                     "INSERT OR IGNORE INTO telegram_contact_outbox"

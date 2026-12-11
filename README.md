@@ -156,6 +156,13 @@ Russian policy; wrong-language, multi-question, combined schedule/contact and fa
 follow-up outputs are blocked. Do not run worker commands
 simultaneously against the same profile or DB.
 
+Worker diagnostics also go to `worker.log` beside `AVITO_DB_PATH`, with a 5 MiB
+size limit and three rotated backups. The log is created only inside a private
+directory and with mode `0600`; systemd journal output remains enabled. Follow-up
+logs record scheduling, due candidates, generation/send stages, cancellation
+reasons and safe error types without chat IDs or message text. If the DB folder
+is not private, file logging is disabled and a warning is sent to stderr/journal.
+
 ## Sales Engine + Humanizer boundary
 
 Sales policy lives in Avito Ops, not in Humanizer:

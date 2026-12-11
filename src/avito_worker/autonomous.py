@@ -45,6 +45,8 @@ def make_chat_handler(
     async def handle(page, chat, listing):
         retry_job = None
         generation_in_progress = False
+        current_kind = "unknown"
+        current_stage = "route_check"
         counts["chats_seen"] += 1
         if (
             listing is None or listing.id != chat.listing_id or not listing.enabled
@@ -86,6 +88,7 @@ def make_chat_handler(
             # below excludes historical events, while the durable outbox makes
             # retries safe after provider failures and prevents a second send.
             latest = chat.messages[-1] if chat.messages else None
+            current_stage = "ingest"
             store.ingest([chat])
             if latest is not None and latest.direction == "out":
                 reconciliation = store.reconcile_unknown_followup(chat)
@@ -93,6 +96,7 @@ def make_chat_handler(
                     LOGGER.info("unknown_followup_reconciled outcome=%s", reconciliation)
             store.plan_observed_followups([chat], listings)
             latest = chat.messages[-1]
+            current_kind = "reply" if latest.direction == "in" else "followup"
             if latest.direction == "in":
                 store.cancel_stale_autonomous_generation_retries(
                     chat_id=chat.chat_id, latest_message_id=latest.message_id,
@@ -141,7 +145,7 @@ def make_chat_handler(
                     source_message_id=latest.message_id,
                     reason="identity_question",
                 )
-                store.cancel_followups(chat.chat_id)
+                store.cancel_followups(chat.chat_id, reason="manual_review")
                 counts["manual_review"] += 1
                 return
             state = store.load_sales_state(chat_id=chat.chat_id, listing_id=listing.id)
@@ -153,6 +157,7 @@ def make_chat_handler(
 
             if latest.direction == "in":
                 kind = "reply"
+                current_kind = kind
                 source_id = latest.message_id
                 existing = store.autonomous_send_item(
                     chat_id=chat.chat_id, source_message_id=source_id, kind=kind,
@@ -179,11 +184,13 @@ def make_chat_handler(
                 else:
                     from .humanizer import generate_chat_reply
 
+                    current_stage = "reply_generation"
                     generation_in_progress = True
                     body = generate_chat_reply(listing, history, provider, state)
                     generation_in_progress = False
             else:
                 kind = "followup"
+                current_kind = kind
                 source_id = latest.message_id
                 due = store.db.execute(
                     "SELECT 1 FROM followup_plans WHERE chat_id=? AND outbound_message_id=? "
@@ -211,8 +218,16 @@ def make_chat_handler(
                 else:
                     from .humanizer import generate_followup
 
+                    current_stage = "followup_generation"
+                    LOGGER.info("autonomous_followup_generation_started")
+                    generation_in_progress = True
                     body = generate_followup(listing, history, provider, state)
+                    generation_in_progress = False
+                    LOGGER.info("autonomous_followup_generation_completed")
 
+            current_stage = "send"
+            if kind == "followup":
+                LOGGER.info("autonomous_followup_send_started")
             result = await send_autonomous_message(
                 page=page, store=store, chat=chat,
                 source_message_id=source_id,
@@ -232,6 +247,8 @@ def make_chat_handler(
                 )
             if kind == "followup":
                 store.finish_followup_plan(chat.chat_id, source_id)
+                LOGGER.info("autonomous_followup_send_result status=%s",
+                            result.get("status", "unknown"))
             if result.get("status") == "sent":
                 counts["replies_sent" if kind == "reply" else "followups_sent"] += 1
                 if kind == "reply":
@@ -258,27 +275,28 @@ def make_chat_handler(
             # that may include customer text or credentials.
             if isinstance(exc, (ReconRequired, OperationBlocked)):
                 LOGGER.error(
-                    "autonomous_chat_error type=%s reason=%s",
-                    type(exc).__name__, str(exc),
+                    "autonomous_chat_error kind=%s stage=%s type=%s reason=%s",
+                    current_kind, current_stage, type(exc).__name__, str(exc),
                 )
             elif getattr(exc, "issues", None):
                 issue_codes = [
                     str(getattr(issue, "code", "unknown")) for issue in exc.issues
                 ]
                 LOGGER.error(
-                    "autonomous_chat_error type=%s issue_codes=%s",
-                    type(exc).__name__, ",".join(issue_codes),
+                    "autonomous_chat_error kind=%s stage=%s type=%s issue_codes=%s",
+                    current_kind, current_stage, type(exc).__name__, ",".join(issue_codes),
                 )
             elif type(exc).__name__ == "ProviderExecutionError":
                 snapshot_fn = getattr(provider, "generation_snapshot", None)
                 snapshot = snapshot_fn() if callable(snapshot_fn) else {}
                 failures = snapshot.get("provider_errors", []) if isinstance(snapshot, dict) else []
                 LOGGER.error(
-                    "autonomous_chat_error type=ProviderExecutionError provider_failures=%s",
-                    ",".join(str(item) for item in failures),
+                    "autonomous_chat_error kind=%s stage=%s type=ProviderExecutionError provider_failures=%s",
+                    current_kind, current_stage, ",".join(str(item) for item in failures),
                 )
             else:
-                LOGGER.error("autonomous_chat_error type=%s", type(exc).__name__)
+                LOGGER.error("autonomous_chat_error kind=%s stage=%s type=%s",
+                             current_kind, current_stage, type(exc).__name__)
             if latest is not None and latest.direction == "in" and generation_in_progress:
                 if type(exc).__name__ == "ProviderExecutionError":
                     retry = store.schedule_autonomous_generation_retry(

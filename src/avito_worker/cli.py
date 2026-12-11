@@ -7,7 +7,9 @@ import argparse
 import asyncio
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
+import stat
 import sys
 import time
 from datetime import UTC, datetime
@@ -623,11 +625,40 @@ async def _socket_diagnostics_loop(cdp_url: str, expected_account_name: str,
 
 
 def main() -> None:
+    args = parser().parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
+    # Keep a private, bounded log beside the private worker database. Journald
+    # is still used by systemd; the file preserves diagnostics when its journal
+    # is rotated or unavailable. Never create logs in a shared directory.
+    log_path = Path(args.db).expanduser().resolve().with_name("worker.log")
     try:
-        asyncio.run(execute(parser().parse_args()))
+        parent_mode = stat.S_IMODE(log_path.parent.stat().st_mode)
+        if parent_mode & 0o077:
+            raise PermissionError("worker log directory is not private")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(log_path, flags, 0o600)
+        try:
+            file_stat = os.fstat(fd)
+            if not stat.S_ISREG(file_stat.st_mode):
+                raise PermissionError("worker log must be a regular file")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        file_handler = RotatingFileHandler(
+            log_path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
+        file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logging.getLogger().addHandler(file_handler)
+        LOGGER.info("worker_file_log path=%s max_bytes=%d backups=%d",
+                    log_path, 5 * 1024 * 1024, 3)
+    except (OSError, PermissionError) as exc:
+        LOGGER.warning("worker_file_log unavailable error_type=%s", type(exc).__name__)
+    try:
+        asyncio.run(execute(args))
     except KeyboardInterrupt:
         print("avito-worker: stopped", file=sys.stderr)
     except (RuntimeError, ValueError, OSError) as exc:
