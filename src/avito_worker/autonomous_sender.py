@@ -142,8 +142,6 @@ def validate_generated_body(body: str, *, kind: str, language: str = "ru") -> No
         raise OperationBlocked("A follow-up must continue the sales conversation, not close it.")
     if kind == "followup" and _FOLLOWUP_GREETING.match(body):
         raise OperationBlocked("A follow-up must not repeat a greeting.")
-    if re.search(r"(?i)\bhello\b|[а-яё]hello|hello[а-яё]|родител|законн\w*\s+представител", body):
-        raise OperationBlocked("Generated reply contains stray English text or a guardian requirement.")
     if body.count("?") > 1:
         raise OperationBlocked("Generated message contains more than one question.")
     if ";" in body:

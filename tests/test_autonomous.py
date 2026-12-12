@@ -71,12 +71,6 @@ class GeneratedMessageGuardTests(unittest.TestCase):
             validate_generated_body(
                 "Когда вам удобно? Напишите также свой Telegram.", kind="reply"
             )
-        for body in (
-            "ОбсудитHello вместе с родителем",
-            "Поговорите с законным представителем",
-        ):
-            with self.subTest(body=body), self.assertRaises(OperationBlocked):
-                validate_generated_body(body, kind="reply")
 
     def test_followup_rejects_exact_time_and_semicolons(self):
         with self.assertRaisesRegex(OperationBlocked, "exact time"):

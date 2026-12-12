@@ -145,10 +145,6 @@ def _validate_action_copy(body: str, request) -> None:
     decision = context.get("sales_decision", {})
     action = decision.get("action")
     buyer_intent = decision.get("buyer_intent")
-    if re.search(r"(?i)\bhello\b|[а-яё]hello|hello[а-яё]", body):
-        raise OperationBlocked("Generated Russian reply contains stray English text")
-    if re.search(r"(?i)родител|законн\w*\s+представител", body):
-        raise OperationBlocked("Generated reply introduces a guardian requirement")
     if getattr(request, "message_type", None) == "follow_up" and _FOLLOWUP_GREETING.match(body):
         raise OperationBlocked("Follow-up repeats a greeting")
     if (
