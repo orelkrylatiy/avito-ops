@@ -145,7 +145,7 @@ class FollowupPersonaTests(unittest.TestCase):
         from humanizer_framework import MockProvider
         from avito_worker.humanizer import run_followup_synthetic
         fixture = Path(__file__).parent / 'fixtures' / 'followup-synthetic.json'
-        provider = MockProvider('Здравствуйте! Хотела бы продолжить наш разговор.')
+        provider = MockProvider('Хотела бы продолжить наш разговор.')
         with patch('humanizer_framework.OpenCodeCLIProvider', return_value=provider) as factory:
             result = run_followup_synthetic(fixture, model='openai/test-model', use_existing_proxy=True)
         self.assertEqual(result['status'], 'ok')

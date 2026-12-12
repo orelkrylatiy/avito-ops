@@ -12,6 +12,108 @@ from avito_worker.followup import prepare_due_draft
 
 
 class FollowupStoreTests(unittest.TestCase):
+    def test_recent_unanswered_inbounds_force_recheck_even_when_inbox_row_is_unchanged(self):
+        now = datetime.now(UTC)
+        listing = Listing('1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow')
+        fresh = Chat('fresh', 'client', (
+            Message('fresh-in', 'in', 'Question', (now + timedelta(seconds=2)).isoformat()),
+        ), listing_id='1')
+        stale = Chat('stale', 'client', (
+            Message('stale-in', 'in', 'Old question', (now - timedelta(hours=7)).isoformat()),
+        ), listing_id='1')
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            try:
+                store.ingest([], bootstrap=True)
+                store.ingest([fresh, stale])
+                candidates = store.unanswered_inbound_candidates(
+                    now=now + timedelta(seconds=3), listings={'1': listing},
+                )
+                self.assertEqual(
+                    [(row['chat_id'], row['source_message_id']) for row in candidates],
+                    [('fresh', 'fresh-in')],
+                )
+                store.reserve_autonomous_send(
+                    chat_id='fresh', source_message_id='fresh-in', kind='reply',
+                    body='Generated draft',
+                )
+                candidates = store.unanswered_inbound_candidates(
+                    now=now + timedelta(seconds=3), listings={'1': listing},
+                )
+                self.assertEqual([row['chat_id'] for row in candidates], ['fresh'])
+                store.db.execute(
+                    "UPDATE autonomous_outbox SET status='cancelled' WHERE chat_id='fresh'"
+                )
+                self.assertEqual(
+                    store.unanswered_inbound_candidates(
+                        now=now + timedelta(seconds=3), listings={'1': listing},
+                    ),
+                    [],
+                )
+            finally:
+                store.close()
+
+    def test_ingest_cancels_stale_reply_and_followup_outboxes_after_plan_cancel(self):
+        listing = Listing(
+            '1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow',
+            follow_up_enabled=True, follow_up_delay_minutes=10,
+        )
+        first = Chat('chat', 'client', (
+            Message('in1', 'in', 'Question', '2026-11-29T12:00:00+00:00'),
+            Message('out1', 'out', 'Answer', '2026-11-29T12:03:00+00:00'),
+        ), listing_id='1')
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            store.ingest([first], bootstrap=True)
+            store.plan_followup(
+                chat_id='chat', listing=listing, outbound_message_id='out1',
+                history_complete=True, latest_message_id='out1', eligible=True,
+            )
+            store.reserve_autonomous_send(
+                chat_id='chat', source_message_id='out1', kind='followup',
+                body='Worker follow-up draft',
+            )
+            store.reserve_autonomous_send(
+                chat_id='chat', source_message_id='in1', kind='reply',
+                body='Worker reply draft',
+            )
+            self.assertTrue(store.finish_followup_plan('chat', 'out1'))
+            later = Chat('chat', 'client', first.messages + (
+                Message('in2', 'in', 'A later question', '2026-11-29T12:05:00+00:00'),
+            ), listing_id='1')
+            store.ingest([later])
+            self.assertEqual(store.autonomous_send_item(
+                chat_id='chat', source_message_id='out1', kind='followup',
+            )['status'], 'cancelled')
+            self.assertEqual(store.autonomous_send_item(
+                chat_id='chat', source_message_id='in1', kind='reply',
+            )['status'], 'cancelled')
+            store.close()
+
+    def test_only_cancels_worker_draft_when_its_source_is_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            chat = Chat('chat', 'client', (
+                Message('old-in', 'in', 'Older message', '2026-11-29T12:00:00+00:00'),
+                Message('new-in', 'in', 'Latest message', '2026-11-29T12:03:00+00:00'),
+            ), listing_id='1')
+            store.ingest([chat], bootstrap=True)
+            item = store.reserve_autonomous_send(
+                chat_id='chat', source_message_id='old-in', kind='reply',
+                body='Worker-owned stale draft',
+            )
+            self.assertTrue(store.cancel_stale_autonomous_composer_draft(
+                chat_id='chat', latest_source_message_id='new-in',
+                body='Worker-owned stale draft',
+            ))
+            self.assertEqual(store.autonomous_send_item(
+                chat_id='chat', source_message_id='old-in', kind='reply',
+            )['status'], 'cancelled')
+            self.assertFalse(store.cancel_stale_autonomous_composer_draft(
+                chat_id='chat', latest_source_message_id='new-in', body='Owner draft',
+            ))
+            store.close()
+
     def test_worker_cycle_plans_after_new_outbound_and_cancels_on_inbound(self):
         sent_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=2)
         bootstrap_in = sent_at - timedelta(minutes=30)
@@ -207,7 +309,7 @@ class FollowupStoreTests(unittest.TestCase):
             store = Store(Path(d) / 'state.db')
             store.ingest([chat], bootstrap=True)
             store.plan_followup(chat_id='chat', listing=listing, outbound_message_id='out1', history_complete=True, latest_message_id='out1', eligible=True)
-            provider = MockProvider('Здравствуйте! Хотела бы продолжить наш разговор.')
+            provider = MockProvider('Хотела бы продолжить наш разговор.')
             args = dict(now=datetime(2026, 11, 29, 12, 13, tzinfo=UTC), history_complete=True, eligible=True)
             self.assertFalse(prepare_due_draft(store, listing, chat, provider, **(args | {'eligible': False})))
             self.assertTrue(prepare_due_draft(store, listing, chat, provider, **args))

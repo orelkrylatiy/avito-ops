@@ -495,7 +495,7 @@ class SalesEngine:
                 action, message_type = "continue_after_quote", "chat_reply"
         elif is_uninspected_image:
             action, message_type = "clarify_uninspected_image", "chat_reply"
-        elif intent == "price_objection" and state.price_state in {"quoted", "declined"}:
+        elif intent == "price_objection":
             action, message_type = "handle_price_objection", "objection"
         elif intent == "price_question":
             action, message_type = "answer_price_question", "chat_reply"
@@ -802,7 +802,7 @@ class SalesEngine:
                     and not state.client_contact_received
                 ):
                     price_rule += " Спроси, подходит ли эта цена; контакт до согласия не проси."
-            if offer["pair_price_rub"] is not None and not followup:
+            if offer["pair_price_rub"] is not None and followup:
                 pair_price = f"{offer['pair_price_rub']} ₽"
                 if offer["pair_price_unit"]:
                     pair_price += f" за {offer['pair_price_unit']}"
@@ -915,7 +915,7 @@ class SalesEngine:
                 if offer["trial_available"] is True else "занятия"
             )
             rules.append(
-                "Follow-up начинается с короткого приветствия на русском языке. Если "
+                "Follow-up продолжает уже начатый разговор без повторного приветствия. Если "
                 "клиент ещё не обсуждал запись, спроси, удобно ли ему провести завтра "
                 f"{trial_invite}. Если клиент спрашивал о "
                 "дате или времени, прямо ответь по сути и предложи договориться о точном "

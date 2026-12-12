@@ -305,8 +305,11 @@ async def execute(args: argparse.Namespace) -> None:
                 generation_retries = store.due_autonomous_generation_retries(
                     now=datetime.now(UTC), listings=listings
                 )
+                unanswered_inbounds = store.unanswered_inbound_candidates(
+                    now=datetime.now(UTC), listings=listings
+                )
                 forced_followups = [*due_followups, *unknown_followups]
-                forced_chats = [*forced_followups, *generation_retries]
+                forced_chats = [*forced_followups, *generation_retries, *unanswered_inbounds]
                 reader.force_chat_ids = {str(item["chat_id"]) for item in forced_chats}
                 reader.force_chat_listing_ids = {
                     str(item["chat_id"]): str(item["listing_id"])

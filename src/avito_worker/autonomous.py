@@ -23,16 +23,23 @@ _IDENTITY_QUESTION = re.compile(
 )
 
 
-def normalize_chat_created_welcome(body: str) -> str:
-    """Apply the owner's typography preference to empty-chat welcomes."""
-    normalized = body.replace("Ё", "Е").replace("ё", "е")
-    normalized = re.sub(r"\s*[—–]\s*", ", ", normalized)
-    return normalized.rstrip(" ,")
-
-
 def requires_manual_review(text: str) -> bool:
     """Hold direct questions about whether the seller is human or automated."""
     return bool(_IDENTITY_QUESTION.search(text or ""))
+
+
+def _fresh_empty_chat_welcome(chat, listing) -> bool:
+    if chat.preview_read_state is None or not chat.preview_at:
+        return False
+    try:
+        observed = datetime.fromisoformat(chat.preview_at.replace("Z", "+00:00"))
+        zone = ZoneInfo(listing.timezone)
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=zone)
+        age = datetime.now(zone) - observed.astimezone(zone)
+    except (TypeError, ValueError, KeyError):
+        return False
+    return timedelta(0) <= age <= timedelta(hours=24)
 
 
 def make_chat_handler(
@@ -61,28 +68,18 @@ def make_chat_handler(
                 if not _fresh_empty_chat_welcome(chat, listing) or not listing.chat_created_welcome:
                     counts["skipped"] += 1
                     return
-                existing = store.reserve_chat_welcome(
-                    chat_id=chat.chat_id,
-                    listing_id=listing.id,
-                    body=normalize_chat_created_welcome(listing.chat_created_welcome),
-                )
+                body = listing.chat_created_welcome.replace("Ё", "Е").replace("ё", "е")
+                body = re.sub(r"\s*[—–]\s*", ", ", body).rstrip(" ,")
+                existing = store.reserve_chat_welcome(chat_id=chat.chat_id, listing_id=listing.id, body=body)
                 if existing["status"] != "pending":
                     counts["skipped"] += 1
                     return
                 result = await send_autonomous_message(
-                    page=page,
-                    store=store,
-                    chat=chat,
-                    source_message_id="",
-                    source_direction="system",
-                    kind="chat_welcome",
-                    body=normalize_chat_created_welcome(listing.chat_created_welcome),
+                    page=page, store=store, chat=chat, source_message_id="",
+                    source_direction="system", kind="chat_welcome", body=body,
                     expected_account_name=expected_account_name,
                 )
-                if result.get("status") == "sent":
-                    counts["replies_sent"] += 1
-                else:
-                    counts["skipped"] += 1
+                counts["replies_sent" if result.get("status") == "sent" else "skipped"] += 1
                 return
             # Repeated snapshots are expected. The stable source timestamp
             # below excludes historical events, while the durable outbox makes
@@ -298,24 +295,18 @@ def make_chat_handler(
                 LOGGER.error("autonomous_chat_error kind=%s stage=%s type=%s",
                              current_kind, current_stage, type(exc).__name__)
             if latest is not None and latest.direction == "in" and generation_in_progress:
-                if type(exc).__name__ == "ProviderExecutionError":
-                    retry = store.schedule_autonomous_generation_retry(
-                        chat_id=chat.chat_id,
-                        source_message_id=latest.message_id,
-                        listing_id=listing.id,
-                        now=datetime.now(UTC),
-                        error_type=type(exc).__name__,
-                    )
-                    LOGGER.warning(
-                        "autonomous_reply_generation_retry status=%s attempt=%s next_attempt=%s",
-                        retry["status"], retry["attempt_count"],
-                        retry["next_attempt_at_utc"],
-                    )
-                elif retry_job:
-                    store.finish_autonomous_generation_retry(
-                        chat_id=chat.chat_id, source_message_id=latest.message_id,
-                        status="cancelled",
-                    )
+                retry = store.schedule_autonomous_generation_retry(
+                    chat_id=chat.chat_id,
+                    source_message_id=latest.message_id,
+                    listing_id=listing.id,
+                    now=datetime.now(UTC),
+                    error_type=type(exc).__name__,
+                )
+                LOGGER.warning(
+                    "autonomous_reply_generation_retry status=%s attempt=%s next_attempt=%s",
+                    retry["status"], retry["attempt_count"],
+                    retry["next_attempt_at_utc"],
+                )
             if latest is not None and latest.direction == "out":
                 attempt = store.autonomous_send_item(
                     chat_id=chat.chat_id,
@@ -329,26 +320,6 @@ def make_chat_handler(
                     store.finish_followup_plan(chat.chat_id, latest.message_id)
 
     return handle, counts
-
-
-def _fresh_empty_chat_welcome(chat, listing) -> bool:
-    """Use the verified row timestamp to avoid greetings on historical chats."""
-    # Opening the dialog during our own verification can flip the inbox row to
-    # read. The exact platform event and a fresh timestamp remain the guards.
-    if chat.preview_read_state is None or not chat.preview_at:
-        return False
-    try:
-        observed = datetime.fromisoformat(chat.preview_at.replace("Z", "+00:00"))
-        zone = ZoneInfo(listing.timezone)
-        if observed.tzinfo is None:
-            observed = observed.replace(tzinfo=zone)
-        age = datetime.now(zone) - observed.astimezone(zone)
-    except (TypeError, ValueError, KeyError):
-        return False
-    # Avito's empty-chat system preview can remain actionable across the
-    # user's scheduled offline window. Keep this limited to exact, verified
-    # empty-chat events; ordinary inbound auto-replies still use a six-hour cap.
-    return timedelta(0) <= age <= timedelta(hours=24)
 
 
 def _load_humanizer_environment() -> None:

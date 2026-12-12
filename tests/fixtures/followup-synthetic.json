@@ -12,5 +12,5 @@
     {"role": "user", "content": "Dobrý deň, mám záujem o slovenčinu."},
     {"role": "assistant", "content": "Dobrý deň, rada vám pomôžem so slovenčinou."}
   ],
-  "mock_output": "Здравствуйте! Хотела бы продолжить наш разговор о занятиях."
+  "mock_output": "Хотела бы продолжить наш разговор о занятиях."
 }

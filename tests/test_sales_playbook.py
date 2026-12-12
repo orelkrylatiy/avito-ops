@@ -6,6 +6,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from avito_worker.humanizer import (
+    _polish_message_end,
     build_chat_reply_request,
     build_followup_request,
     build_humanizer_request,
@@ -15,9 +16,37 @@ from avito_worker.humanizer import (
 )
 from avito_worker.listing_config import Listing, Offer, TrialSchedule
 from avito_worker.sales_engine import SalesEngine, SalesRuntimeContext
+from avito_worker.guards import OperationBlocked
 
 
 class SalesPlaybookRequestTests(unittest.TestCase):
+    def test_corrects_known_generated_price_word_transposition(self):
+        self.assertEqual(
+            _polish_message_end("Занятие в паре сотит 1 500 ₽ в час."),
+            "Занятие в паре стоит 1 500 ₽ в час",
+        )
+
+    def test_blocks_unrequested_defer_copy_for_a_non_deferred_lead(self):
+        from types import SimpleNamespace
+        from avito_worker.humanizer import _validate_action_copy
+        from avito_worker.guards import OperationBlocked
+
+        request = SimpleNamespace(context={"sales_decision": {
+            "action": "answer_and_discover_goal", "buyer_intent": "unknown",
+        }})
+        with self.assertRaises(OperationBlocked):
+            _validate_action_copy(
+                "Здравствуйте, подумайте спокойно и напишите завтра", request,
+            )
+
+    def test_plain_expensive_objection_gets_objection_action(self):
+        plan = SalesEngine().plan_reply(
+            self.listing(),
+            SalesRuntimeContext(),
+            latest_message="Дорого",
+        )
+        self.assertEqual(plan.action, "handle_price_objection")
+
     @staticmethod
     def trial_schedule():
         return TrialSchedule(
@@ -136,7 +165,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("coordinate_time", rendered)
         self.assertIn("не перечисляй конкретные слоты", rendered)
 
-    def test_invalid_format_generation_uses_the_approved_short_fallback(self):
+    def test_invalid_format_generation_fails_closed_without_a_static_reply(self):
         listing = replace(
             self.listing(),
             facts={
@@ -161,16 +190,12 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                 return InvalidResult()
 
         with patch("humanizer_framework.CommunicationFramework", InvalidFramework):
-            result = generate_chat_reply(
-                listing, [("user", "Как проходят занятия?")], provider=object(),
-            )
-        self.assertIn("занятия проходят онлайн", result)
-        self.assertIn("учебникам и презентациям", result)
-        self.assertEqual(result.count("?"), 1)
-        self.assertFalse(result.endswith("."))
-        self.assertNotIn(";", result)
+            with self.assertRaisesRegex(ValueError, "invalid chat reply"):
+                generate_chat_reply(
+                    listing, [("user", "Как проходят занятия?")], provider=object(),
+                )
 
-    def test_invalid_group_price_generation_uses_only_configured_rates(self):
+    def test_invalid_group_price_generation_does_not_send_a_static_rate_template(self):
         listing = replace(
             self.listing(),
             offer=replace(
@@ -197,20 +222,14 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                 return InvalidResult()
 
         with patch("humanizer_framework.CommunicationFramework", InvalidFramework):
-            result = generate_chat_reply(
-                listing,
-                [("user", "Сколько стоит курс в группе, одиночный с нуля до B1?")],
-                provider=object(),
-            )
-        self.assertIn("2 000 ₽ за час", result)
-        self.assertIn("1 500 ₽ за час", result)
-        self.assertIn("больше двух человек нужно уточнить", result)
-        self.assertIn("Пробное бесплатное", result)
-        self.assertEqual(result.count("?"), 1)
-        self.assertFalse(result.endswith("."))
-        self.assertNotIn(";", result)
+            with self.assertRaisesRegex(ValueError, "invalid chat reply"):
+                generate_chat_reply(
+                    listing,
+                    [("user", "Сколько стоит курс в группе, одиночный с нуля до B1?")],
+                    provider=object(),
+                )
 
-    def test_timezone_followup_also_answers_unanswered_group_price(self):
+    def test_invalid_timezone_and_group_price_generation_fails_closed(self):
         listing = replace(
             self.listing(),
             facts={
@@ -246,14 +265,8 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             ("user", "И вы из какого города, какой часовой пояс?"),
         ]
         with patch("humanizer_framework.CommunicationFramework", InvalidFramework):
-            result = generate_chat_reply(listing, history, provider=object())
-        self.assertIn("2 000 ₽ за час", result)
-        self.assertIn("1 500 ₽ за час", result)
-        self.assertIn("живу в Словакии", result)
-        self.assertIn("московскому времени", result)
-        self.assertIn("точный город уточню отдельно", result)
-        self.assertEqual(result.count("?"), 1)
-        self.assertLessEqual(result.count("."), 1)
+            with self.assertRaisesRegex(ValueError, "invalid chat reply"):
+                generate_chat_reply(listing, history, provider=object())
 
     def test_timezone_question_uses_only_configured_location_facts(self):
         listing = replace(
@@ -265,10 +278,24 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                 ),
             },
         )
-        result = generate_chat_reply(
-            listing, [("user", "И вы из какого города, какой часовой пояс?")],
-            provider=object(),
-        )
+        class Result(str):
+            valid = True
+
+        class FakeFramework:
+            def __init__(self, **_kwargs):
+                pass
+
+            def generate(self, _request):
+                return Result(
+                    "Здравствуйте! Я живу в Словакии, пробные предлагаю по московскому "
+                    "времени, точный город уточню отдельно. Подойдёт?"
+                )
+
+        with patch("humanizer_framework.CommunicationFramework", FakeFramework):
+            result = generate_chat_reply(
+                listing, [("user", "И вы из какого города, какой часовой пояс?")],
+                provider=object(),
+            )
         self.assertIn("живу в Словакии", result)
         self.assertIn("московскому времени", result)
         self.assertIn("точный город уточню отдельно", result)
@@ -368,7 +395,21 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("Не спрашивай сейчас удобное время", rules)
         self.assertIn("выбрать удобное время в Telegram", rules)
 
-        reply = generate_chat_reply(listing, conversation, provider=None)
+        class Result(str):
+            valid = True
+
+        class FakeFramework:
+            def __init__(self, **_kwargs):
+                pass
+
+            def generate(self, _request):
+                return Result(
+                    "Здравствуйте! Когда будете готовы, выберем удобное время "
+                    "в Telegram"
+                )
+
+        with patch("humanizer_framework.CommunicationFramework", FakeFramework):
+            reply = generate_chat_reply(listing, conversation, provider=None)
         self.assertIn("Когда будете готовы", reply)
         self.assertIn("удобное время в Telegram", reply)
         self.assertNotIn("проверю", reply.casefold())
@@ -405,7 +446,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                 rules = "\n".join(request.business_rules)
                 self.rules = rules
                 return Result(
-                    "Здравствуйте! Вам удобно провести бесплатное индивидуальное "
+                    "Вам удобно провести бесплатное индивидуальное "
                     "пробное завтра? Если да, пришлите свой Telegram username, "
                     "и там выберем время."
                 )
@@ -417,7 +458,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
                  ("assistant", "Индивидуально 1234 ₽ за час.")],
                 provider=None,
             )
-        self.assertTrue(body.startswith("Здравствуйте"))
+        self.assertFalse(body.startswith("Здравствуйте"))
         self.assertIn("индивидуальное пробное завтра", body)
         self.assertIn("Telegram", body)
         self.assertNotRegex(body, r"\b\d{1,2}:\d{2}\b")
@@ -454,7 +495,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("выбрать время в Telegram", rules)
         self.assertNotIn("17:00", rules)
 
-    def test_trial_invitation_fallback_uses_tomorrow_and_telegram_not_a_specific_slot(self):
+    def test_invalid_trial_invitation_fails_closed_without_static_copy(self):
         now = datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Europe/Moscow"))
         template = (
             "Здравствуйте, давайте попробуем поставить {trial_wording} "
@@ -492,13 +533,9 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             patch("avito_worker.humanizer.build_chat_reply_request", return_value=request),
             patch("humanizer_framework.CommunicationFramework", return_value=framework),
         ):
-            result = generate_chat_reply(listing, conversation, provider=object())
+            with self.assertRaises(OperationBlocked):
+                generate_chat_reply(listing, conversation, provider=object())
         self.assertEqual(framework.calls, 2)
-        self.assertIn("индивидуальное пробное занятие завтра", result)
-        self.assertIn("Telegram", result)
-        self.assertNotRegex(result, r"\b\d{1,2}:\d{2}\b")
-        self.assertNotIn(";", result)
-        self.assertFalse(result.endswith("."))
 
     def test_trial_confirmation_price_approval_then_contact_is_required(self):
         listing = self.listing(
@@ -545,14 +582,24 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         contact_rules = "\n".join(contact_request.business_rules)
         self.assertIn("номер телефона или Telegram username", contact_rules)
         self.assertIn("@tripplt", contact_rules)
-        contact_message = generate_chat_reply(
-            listing, after_price_confirmation, provider=None,
-        )
-        self.assertEqual(
-            contact_message,
-            "Можете оставить свой Telegram username или номер телефона, и я вам напишу. "
-            "Или напишите мне в Telegram: @tripplt — какой вариант выберете?",
-        )
+        class Result(str):
+            valid = True
+
+        class FakeFramework:
+            def __init__(self, **_kwargs):
+                pass
+
+            def generate(self, _request):
+                return Result(
+                    "Здравствуйте! Напишите свой Telegram username или телефон, "
+                    "либо найдите меня в Telegram: @tripplt. Как удобнее?"
+                )
+
+        with patch("humanizer_framework.CommunicationFramework", FakeFramework):
+            contact_message = generate_chat_reply(
+                listing, after_price_confirmation, provider=None,
+            )
+        self.assertIn("@tripplt", contact_message)
 
     def test_trial_proposal_respects_client_preferred_start_time(self):
         listing = self.listing(trial_schedule=self.trial_schedule())
@@ -1047,7 +1094,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         self.assertIn("pair_price_rub", price_followup.context["offer"])
         self.assertNotIn("не ответил на индивидуальную цену", "\n".join(price_followup.business_rules))
         self.assertIn("не напоминай об игнорировании", "\n".join(price_followup.business_rules))
-        self.assertNotIn("вариант занятий в паре", "\n".join(price_followup.business_rules))
+        self.assertIn("вариант обычных занятий в паре", "\n".join(price_followup.business_rules))
 
         unrelated_followup = engine.plan_followup(
             listing, SalesRuntimeContext(),

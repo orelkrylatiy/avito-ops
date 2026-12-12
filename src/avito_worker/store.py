@@ -712,6 +712,71 @@ class Store:
             LOGGER.info("followup_due_candidates count=%d", len(result))
         return result
 
+    def unanswered_inbound_candidates(
+        self, *, now: datetime, listings: dict, max_age: timedelta = timedelta(hours=6),
+        limit: int = 100,
+    ) -> list[dict[str, object]]:
+        """Force fresh verification for recent inbound messages with no send attempt.
+
+        Inbox row changes are an optimization, not evidence that a known inbound
+        has been answered. Keep unanswered recent messages in the forced scan set.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        if max_age <= timedelta(0) or type(limit) is not int or limit < 1:
+            raise ValueError("invalid unanswered inbound scan bounds")
+        now_utc = now.astimezone(UTC)
+        now_text = now_utc.isoformat()
+        bootstrapped = self.db.execute(
+            "SELECT value FROM meta WHERE key='bootstrapped'"
+        ).fetchone()
+        if not bootstrapped:
+            return []
+        try:
+            bootstrapped_at = datetime.fromisoformat(bootstrapped[0])
+            if bootstrapped_at.tzinfo is None or bootstrapped_at.utcoffset() is None:
+                return []
+            bootstrapped_at = bootstrapped_at.astimezone(UTC)
+        except (TypeError, ValueError):
+            return []
+        rows = self.db.execute(
+            "SELECT c.chat_id,c.listing_id,m.message_id,m.sent_at FROM chats c "
+            "JOIN messages m ON m.chat_id=c.chat_id "
+            "AND m.message_id=c.last_observed_message_id "
+            "WHERE m.direction='in' AND c.listing_id IS NOT NULL "
+            "AND NOT EXISTS(SELECT 1 FROM autonomous_outbox o "
+            "WHERE o.chat_id=c.chat_id AND o.source_message_id=m.message_id "
+            "AND o.kind='reply' AND o.status<>'pending') "
+            "AND NOT EXISTS(SELECT 1 FROM autonomous_generation_retries r "
+            "WHERE r.chat_id=c.chat_id AND r.source_message_id=m.message_id "
+            "AND (r.status='exhausted' OR (r.status='pending' AND r.next_attempt_at_utc>?))) "
+            "ORDER BY m.sent_at DESC,c.chat_id LIMIT ?",
+            (now_text, limit),
+        ).fetchall()
+        result = []
+        for chat_id, listing_id, source_message_id, sent_at in rows:
+            listing = listings.get(listing_id)
+            if listing is None or listing.id != listing_id or not listing.enabled:
+                continue
+            try:
+                message_at = datetime.fromisoformat(sent_at)
+                if message_at.tzinfo is None or message_at.utcoffset() is None:
+                    continue
+                message_at = message_at.astimezone(UTC)
+            except (TypeError, ValueError):
+                continue
+            age = now_utc - message_at
+            if message_at <= bootstrapped_at or age < timedelta(0) or age > max_age:
+                continue
+            result.append({
+                "chat_id": chat_id, "listing_id": listing_id,
+                "source_message_id": source_message_id,
+                "requires_fresh_verification": True,
+            })
+        if result:
+            LOGGER.info("unanswered_inbound_candidates count=%d", len(result))
+        return result
+
     def unknown_followup_candidates(
         self, *, now: datetime, listings: dict,
         settle_seconds: int = 120, max_age_seconds: int = 21600,
@@ -1060,6 +1125,26 @@ class Store:
         keys = ("id", "chat_id", "source_message_id", "kind", "body", "body_sha256", "status")
         return dict(zip(keys, row))
 
+    def cancel_stale_autonomous_composer_draft(
+        self, *, chat_id: str, latest_source_message_id: str, body: str,
+    ) -> bool:
+        """Cancel a worker-owned pending draft only when its source is no longer latest."""
+        row = self.db.execute(
+            "SELECT id,status FROM autonomous_outbox WHERE chat_id=? AND body=? "
+            "AND source_message_id<>? AND status IN ('pending','cancelled') LIMIT 1",
+            (chat_id, body, latest_source_message_id),
+        ).fetchone()
+        if not row:
+            return False
+        item_id, status = row
+        if status == "pending":
+            with self.db:
+                self.db.execute(
+                    "UPDATE autonomous_outbox SET status='cancelled' "
+                    "WHERE id=? AND status='pending'", (item_id,),
+                )
+        return True
+
     def autonomous_generation_retry(
         self, *, chat_id: str, source_message_id: str, now: datetime | None = None
     ) -> dict[str, object] | None:
@@ -1383,20 +1468,29 @@ class Store:
                     (chat.messages[-1].message_id if chat.messages else None, chat.chat_id),
                 )
                 if not bootstrap and chat.messages:
+                    latest_message_id = chat.messages[-1].message_id
                     cancelled = self.db.execute(
                         "UPDATE followup_plans SET status='cancelled' "
                         "WHERE chat_id=? AND status='pending' AND outbound_message_id<>?",
-                        (chat.chat_id, chat.messages[-1].message_id),
+                        (chat.chat_id, latest_message_id),
                     ).rowcount
-                    if cancelled:
-                        self.db.execute(
-                            "UPDATE autonomous_outbox SET status='cancelled' "
-                            "WHERE chat_id=? AND kind='followup' AND status='pending' "
-                            "AND source_message_id<>?",
-                            (chat.chat_id, chat.messages[-1].message_id),
+                    stale_followups = self.db.execute(
+                        "UPDATE autonomous_outbox SET status='cancelled' "
+                        "WHERE chat_id=? AND kind='followup' AND status='pending' "
+                        "AND source_message_id<>?",
+                        (chat.chat_id, latest_message_id),
+                    ).rowcount
+                    stale_replies = self.db.execute(
+                        "UPDATE autonomous_outbox SET status='cancelled' "
+                        "WHERE chat_id=? AND kind='reply' AND status='pending' "
+                        "AND source_message_id<>?",
+                        (chat.chat_id, latest_message_id),
+                    ).rowcount
+                    if cancelled or stale_followups or stale_replies:
+                        LOGGER.info(
+                            "stale_outbox_cancelled plans=%d replies=%d followups=%d",
+                            cancelled, stale_replies, stale_followups,
                         )
-                        LOGGER.info("followup_plan_cancelled count=%d reason=latest_message_changed",
-                                    cancelled)
                 fresh_ids: set[str] = set()
                 for msg in chat.messages:
                     cursor = self.db.execute(

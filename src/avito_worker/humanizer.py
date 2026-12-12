@@ -144,6 +144,19 @@ def _validate_action_copy(body: str, request) -> None:
     context = getattr(request, "context", {}) or {}
     decision = context.get("sales_decision", {})
     action = decision.get("action")
+    buyer_intent = decision.get("buyer_intent")
+    if re.search(r"(?i)\bhello\b|[а-яё]hello|hello[а-яё]", body):
+        raise OperationBlocked("Generated Russian reply contains stray English text")
+    if re.search(r"(?i)родител|законн\w*\s+представител", body):
+        raise OperationBlocked("Generated reply introduces a guardian requirement")
+    if getattr(request, "message_type", None) == "follow_up" and _FOLLOWUP_GREETING.match(body):
+        raise OperationBlocked("Follow-up repeats a greeting")
+    if (
+        action != "continue_after_quote"
+        and buyer_intent != "deferred"
+        and re.search(r"\b(?:подум\w*\s+(?:спокойно|пока)|напиш\w*\s+завтра)\b", body, re.I)
+    ):
+        raise OperationBlocked("Generated reply incorrectly defers a client who did not defer")
     if action == "offer_trial":
         proposal = context.get("trial_proposal")
         if proposal:
@@ -195,187 +208,6 @@ def _validate_action_copy(body: str, request) -> None:
         raise OperationBlocked("Generated reply copied or disclosed an unapproved username/link")
 
 
-def _trial_invitation_fallback(request) -> str | None:
-    """Render the persona-approved invite when generation cannot pass validation."""
-    from .autonomous_sender import validate_generated_body
-    from .guards import OperationBlocked
-
-    context = getattr(request, "context", {}) or {}
-    if context.get("sales_decision", {}).get("action") != "offer_trial":
-        return None
-    offer = context.get("offer", {})
-    if offer.get("trial_available") is True:
-        trial_format = "индивидуальное " if offer.get("trial_format") == "individual" else ""
-        trial_free = "бесплатное " if offer.get("trial_free") is True else ""
-        body = (
-            "Здравствуйте! Вам удобно провести "
-            f"{trial_free}{trial_format}пробное занятие завтра? Если да, пришлите свой Telegram "
-            "username, и там выберем время"
-        )
-        body = _polish_message_end(body)
-        validate_generated_body(body, kind="reply", language="ru")
-        _validate_no_long_echo(body, request)
-        _validate_action_copy(body, request)
-        return body
-    proposal = context.get("trial_proposal")
-    template = context.get("trial_invitation_template")
-    if not isinstance(proposal, dict) or not isinstance(template, str) or not template:
-        return None
-    template_offer = context.get("offer", {})
-    wording = "бесплатное " if template_offer.get("trial_free") is True else ""
-    if template_offer.get("trial_format") == "individual":
-        wording += "индивидуальное "
-    wording += "пробное занятие"
-    body = template.format(
-        trial_slot=proposal["label"],
-        trial_wording=wording,
-    )
-    body = _polish_message_end(body)
-    validate_generated_body(body, kind="reply", language="ru")
-    _validate_no_long_echo(body, request)
-    _validate_action_copy(body, request)
-    if not _RUSSIAN_GREETING.match(body):
-        raise OperationBlocked("Configured trial invitation must begin with a Russian greeting")
-    return body
-
-
-def _approved_sales_fallback(request) -> str | None:
-    """Use short owner-approved copy for common FAQs after generation fails."""
-    from .autonomous_sender import validate_generated_body
-    from .guards import OperationBlocked
-
-    context = getattr(request, "context", {}) or {}
-    decision = context.get("sales_decision", {})
-    action = decision.get("action")
-    history = getattr(request, "conversation", ())
-    latest = getattr(history[-1], "content", "") if history else ""
-    facts = context.get("approved_facts", {})
-    offer = context.get("offer", {})
-    body = None
-    if (
-        action == "continue_after_quote"
-        and decision.get("buyer_intent") == "deferred"
-    ):
-        body = (
-            "Здравствуйте! Конечно, подумайте спокойно. Когда будете готовы, "
-            "согласуем удобное время в Telegram"
-        )
-    elif action == "coordinate_time":
-        body = "Здравствуйте! Давайте спишемся в Telegram и там выберем удобное время"
-    messages = [
-        (getattr(item, "role", None), getattr(item, "content", ""))
-        for item in history
-    ]
-    last_assistant = max(
-        (index for index, (role, _) in enumerate(messages) if role == "assistant"),
-        default=-1,
-    )
-    pending_user_text = [
-        text for role, text in messages[last_assistant + 1:] if role == "user"
-    ]
-    pending_price_question = any(
-        re.search(r"цен\w*|сто\w*|сколько\s+будет\s+стоят", text, re.I)
-        for text in pending_user_text
-    )
-
-    if action == "request_external_contact":
-        handle = offer.get("share_on_request_handle")
-        if isinstance(handle, str) and handle.strip():
-            body = (
-                "Можете оставить свой Telegram username или номер телефона, и я вам напишу. "
-                f"Или напишите мне в Telegram: {handle.strip()} — какой вариант выберете?"
-            )
-
-    if action in {"answer_and_discover_goal", "clarify_need"} and re.search(
-        r"(?:как|где)\s+(?:проход\w*|занима\w*)|формат\s+(?:заняти|урок)",
-        latest, re.I,
-    ):
-        answer = facts.get("lesson_format_answer") if isinstance(facts, dict) else None
-        if isinstance(answer, str) and answer.strip():
-            answer = answer.strip().rstrip(".!?… ")
-            answer = answer[0].lower() + answer[1:]
-            body = (
-                f"Здравствуйте, {answer}. "
-                "Для чего вы хотите изучать словацкий?"
-            )
-
-    location_question = bool(re.search(
-        r"город|часов\w*\s+пояс|временн\w*\s+пояс|часов\w*\s+зон", latest, re.I,
-    ))
-    if (
-        action in {
-            "answer_and_discover_goal", "clarify_need", "answer_price_question",
-        }
-        and location_question
-        and isinstance(facts, dict)
-    ):
-        location_answer = facts.get("location_timezone_answer")
-        price = offer.get("price_rub")
-        price_unit = str(offer.get("price_unit") or "").strip()
-        group_was_requested = any(
-            re.search(r"групп|пар\w*|вдво|вместе|нескольк", text, re.I)
-            for text in pending_user_text
-        )
-        pair_price = offer.get("pair_price_rub")
-        pair_unit = str(offer.get("pair_price_unit") or "").strip()
-        if isinstance(location_answer, str) and location_answer.strip():
-            if not pending_price_question or type(price) is not int or price <= 0:
-                body = (
-                    f"Здравствуйте, {location_answer.strip().rstrip('.!?… ')}. "
-                    "Подойдёт ориентир по московскому времени?"
-                )
-            else:
-                def label(amount: int, unit: str) -> str:
-                    formatted = f"{amount:,}".replace(",", " ")
-                    suffix = unit if unit.startswith("за ") else f"за {unit}" if unit else ""
-                    unit_text = f" {suffix}" if suffix else ""
-                    return f"{formatted} ₽{unit_text}"
-
-                rate = f"индивидуально — {label(price, price_unit)}"
-                if group_was_requested and type(pair_price) is int and pair_price > 0:
-                    rate += f", вдвоём — {label(pair_price, pair_unit)}"
-                body = (
-                    f"Здравствуйте, {rate}, для группы больше двух человек цену "
-                    "уточню. "
-                    f"{location_answer.strip().rstrip('.!?… ')}, сколько человек "
-                    "планирует заниматься?"
-                )
-
-    if action == "answer_price_question" and re.search(
-        r"групп|пар\w*|вдво|вместе|нескольк", latest, re.I,
-    ):
-        price = offer.get("price_rub")
-        pair_price = offer.get("pair_price_rub")
-        price_unit = str(offer.get("price_unit") or "").strip()
-        pair_unit = str(offer.get("pair_price_unit") or "").strip()
-        if type(price) is int and price > 0 and type(pair_price) is int and pair_price > 0:
-            def label(amount: int, unit: str) -> str:
-                formatted = f"{amount:,}".replace(",", " ")
-                suffix = unit if unit.startswith("за ") else f"за {unit}" if unit else ""
-                unit_text = f" {suffix}" if suffix else ""
-                return f"{formatted} ₽{unit_text}"
-
-            trial = (
-                "Пробное бесплатное. "
-                if offer.get("trial_free") is True else ""
-            )
-            body = (
-                f"Здравствуйте, индивидуально — {label(price, price_unit)}, вдвоём — "
-                f"{label(pair_price, pair_unit)}, тариф для группы больше двух "
-                f"человек нужно уточнить. {trial}Сколько человек планирует заниматься?"
-            )
-
-    if body is None:
-        return None
-    body = _polish_message_end(body)
-    validate_generated_body(body, kind="reply", language="ru")
-    _validate_no_long_echo(body, request)
-    _validate_action_copy(body, request)
-    if action != "request_external_contact" and not _RUSSIAN_GREETING.match(body):
-        raise OperationBlocked("Configured sales fallback must begin with a Russian greeting")
-    return body
-
-
 def _validate_russian_or_retry(
     framework, request, body: str, *, kind: str, require_greeting: bool = False,
 ) -> str:
@@ -416,17 +248,8 @@ def _validate_russian_or_retry(
             f"{sentence_limit} коротких предложений и максимум один вопрос. Не ставь "
             "точку после сокращений как отдельное предложение и не превышай этот предел."
         )
-    try:
-        result = framework.generate(request)
-    except Exception:
-        fallback = _trial_invitation_fallback(request)
-        if fallback is not None:
-            return fallback
-        raise
+    result = framework.generate(request)
     if not result.valid or not str(result).strip():
-        fallback = _trial_invitation_fallback(request)
-        if fallback is not None:
-            return fallback
         raise ValueError(f"Humanizer returned an invalid {kind} retry")
     body = _polish_message_end(str(result))
     validate_generated_body(body, kind=kind, language="ru")
@@ -438,7 +261,8 @@ def _validate_russian_or_retry(
 
 
 def _polish_message_end(body: str) -> str:
-    """Avoid a full stop at the end of short Avito messages."""
+    """Correct a known price-word transposition and trim short-message endings."""
+    body = re.sub(r"\bсотит\b", "стоит", body, flags=re.IGNORECASE)
     return re.sub(r"[.\s]+$", "", body.strip())
 
 
@@ -528,47 +352,20 @@ def generate_chat_reply(listing, conversation, provider, runtime_context=None):
     request = build_chat_reply_request(listing, conversation, runtime_context)
     if listing.language != "ru":
         raise ValueError("Outgoing customer messages require Russian (language=ru)")
-    fallback = _approved_sales_fallback(request)
-    if fallback is not None:
-        return fallback
     framework = CommunicationFramework(
         provider=provider, provider_attempts=2, retry_delay_seconds=1
     )
-    try:
-        result = framework.generate(request)
-    except Exception:
-        fallback = _trial_invitation_fallback(request)
-        if fallback is not None:
-            return fallback
-        fallback = _approved_sales_fallback(request)
-        if fallback is not None:
-            return fallback
-        raise
+    result = framework.generate(request)
     if not result.valid or not str(result).strip():
-        fallback = _trial_invitation_fallback(request)
-        if fallback is not None:
-            return fallback
-        fallback = _approved_sales_fallback(request)
-        if fallback is not None:
-            return fallback
         raise ValueError("Humanizer returned an invalid chat reply")
     require_greeting = any(
         "Начни ответ с короткого приветствия на русском языке." in rule
         for rule in request.business_rules
     )
-    try:
-        return _validate_russian_or_retry(
-            framework, request, str(result).strip(), kind="reply",
-            require_greeting=require_greeting,
-        )
-    except Exception:
-        fallback = _trial_invitation_fallback(request)
-        if fallback is not None:
-            return fallback
-        fallback = _approved_sales_fallback(request)
-        if fallback is not None:
-            return fallback
-        raise
+    return _validate_russian_or_retry(
+        framework, request, str(result).strip(), kind="reply",
+        require_greeting=require_greeting,
+    )
 
 
 def generate_followup(listing, conversation, provider, runtime_context=None):
@@ -583,43 +380,13 @@ def generate_followup(listing, conversation, provider, runtime_context=None):
     framework = CommunicationFramework(
         provider=provider, provider_attempts=2, retry_delay_seconds=1
     )
-    try:
-        result = framework.generate(request)
-    except Exception:
-        return _approved_followup_fallback(request)
+    result = framework.generate(request)
     if not result.valid or not str(result).strip():
-        return _approved_followup_fallback(request)
-    try:
-        return _validate_russian_or_retry(
-            framework, request, _polish_message_end(str(result)), kind="followup",
-            require_greeting=True,
-        )
-    except Exception:
-        return _approved_followup_fallback(request)
-
-
-def _approved_followup_fallback(request) -> str:
-    """Use concise, policy-safe copy when generated follow-up text fails validation."""
-    from .autonomous_sender import validate_generated_body
-
-    context = getattr(request, "context", {}) or {}
-    intent = context.get("sales_decision", {}).get("buyer_intent")
-    offer = context.get("offer", {})
-    if intent == "scheduling_question" or intent == "trial_question":
-        body = "Здравствуйте! Давайте спишемся в Telegram и там выберем удобное время"
-    elif offer.get("trial_available") is True:
-        trial_format = "индивидуальное " if offer.get("trial_format") == "individual" else ""
-        trial_free = "бесплатное " if offer.get("trial_free") is True else ""
-        body = (
-            "Здравствуйте! Вам удобно провести "
-            f"{trial_free}{trial_format}пробное занятие завтра? Если да, пришлите свой Telegram "
-            "username, и там выберем время"
-        )
-    else:
-        body = "Здравствуйте! Вам ещё актуально продолжить занятия?"
-    body = _polish_message_end(body)
-    validate_generated_body(body, kind="followup", language="ru")
-    return body
+        raise ValueError("Humanizer returned an invalid follow-up")
+    return _validate_russian_or_retry(
+        framework, request, _polish_message_end(str(result)), kind="followup",
+        require_greeting=False,
+    )
 
 
 def _load_synthetic_listing(raw_listing):

@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
-from zoneinfo import ZoneInfo
 
 from avito_worker.autonomous import make_chat_handler, requires_manual_review
 from avito_worker.autonomous_sender import validate_generated_body
@@ -72,11 +71,17 @@ class GeneratedMessageGuardTests(unittest.TestCase):
             validate_generated_body(
                 "Когда вам удобно? Напишите также свой Telegram.", kind="reply"
             )
+        for body in (
+            "ОбсудитHello вместе с родителем",
+            "Поговорите с законным представителем",
+        ):
+            with self.subTest(body=body), self.assertRaises(OperationBlocked):
+                validate_generated_body(body, kind="reply")
 
     def test_followup_rejects_exact_time_and_semicolons(self):
         with self.assertRaisesRegex(OperationBlocked, "exact time"):
             validate_generated_body(
-                "Здравствуйте! Давайте спишемся в Telegram завтра в 17:00",
+                "Давайте спишемся в Telegram завтра в 17:00",
                 kind="followup",
             )
         with self.assertRaisesRegex(OperationBlocked, "exact time"):
@@ -86,12 +91,12 @@ class GeneratedMessageGuardTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(OperationBlocked, "exact time"):
             validate_generated_body(
-                "Здравствуйте! Давайте спишемся в Telegram завтра в 17 часов",
+                "Давайте спишемся в Telegram завтра в 17 часов",
                 kind="followup",
             )
         with self.assertRaisesRegex(OperationBlocked, "semicolon"):
             validate_generated_body(
-                "Здравствуйте! Завтра удобно; напишите свой Telegram",
+                "Завтра удобно; напишите свой Telegram",
                 kind="followup",
             )
 
@@ -106,12 +111,12 @@ class GeneratedMessageGuardTests(unittest.TestCase):
     def test_followup_guard_rejects_closing_instead_of_selling(self):
         with self.assertRaises(OperationBlocked):
             validate_generated_body("Здравствуйте, если решите попробовать, больше не буду отвлекать.", kind="followup")
-        with self.assertRaisesRegex(OperationBlocked, "begin with a Russian greeting"):
-            validate_generated_body("Пробное занятие бесплатное.", kind="followup")
+        with self.assertRaisesRegex(OperationBlocked, "not repeat a greeting"):
+            validate_generated_body("Здравствуйте, пробное занятие бесплатное.", kind="followup")
         with self.assertRaisesRegex(OperationBlocked, "more than 2 sentences"):
-            validate_generated_body("Здравствуйте. Первое. Второе.", kind="followup")
+            validate_generated_body("Первое. Второе. Третье.", kind="followup")
         validate_generated_body(
-            "Здравствуйте, пробное занятие бесплатное. Когда вам удобно продолжить?",
+            "Пробное занятие бесплатное. Когда вам удобно продолжить?",
             kind="followup",
         )
         validate_generated_body("Стоимость занятия — 987 ₽.", kind="reply")
@@ -125,50 +130,7 @@ class GeneratedMessageGuardTests(unittest.TestCase):
                 "Первое. Второе. Третье. Четвёртое. Пятое.", kind="reply"
             )
         with self.assertRaisesRegex(OperationBlocked, "more than 2 sentences"):
-            validate_generated_body("Здравствуйте. Первое. Второе.", kind="followup")
-
-
-class ChatCreatedWelcomeFreshnessTests(unittest.TestCase):
-    def test_chat_created_welcome_removes_yo_and_long_dashes(self):
-        from avito_worker.autonomous import normalize_chat_created_welcome
-
-        self.assertEqual(
-            normalize_chat_created_welcome("Привет, я помогу с учёбой — когда удобно?–"),
-            "Привет, я помогу с учебой, когда удобно?",
-        )
-
-    def test_recent_platform_event_stays_eligible_after_inspection_marks_read(self):
-        from avito_worker.autonomous import _fresh_empty_chat_welcome
-
-        listing = Listing(
-            id="slovak-listing", name="Slovak", language="ru",
-            humanizer_profile="default", enabled=True, timezone="Europe/Moscow",
-        )
-        preview = (datetime.now(ZoneInfo("Europe/Moscow")) - timedelta(hours=2))
-        chat = Chat(
-            "new-chat", "Slovak", (), listing_id=listing.id,
-            platform_event="empty_chat_created",
-            preview_at=preview.replace(tzinfo=None).isoformat(),
-            preview_read_state=False,
-        )
-        self.assertTrue(_fresh_empty_chat_welcome(chat, listing))
-        self.assertTrue(_fresh_empty_chat_welcome(
-            Chat("new-chat", "Slovak", (), listing_id=listing.id,
-                 platform_event="empty_chat_created", preview_at=chat.preview_at,
-                 preview_read_state=True), listing,
-        ))
-        self.assertFalse(_fresh_empty_chat_welcome(
-            Chat("new-chat", "Slovak", (), listing_id=listing.id,
-                 platform_event="empty_chat_created", preview_at=chat.preview_at,
-                 preview_read_state=None), listing,
-        ))
-        stale = (datetime.now(ZoneInfo("Europe/Moscow")) - timedelta(hours=25))
-        self.assertFalse(_fresh_empty_chat_welcome(
-            Chat("new-chat", "Slovak", (), listing_id=listing.id,
-                 platform_event="empty_chat_created",
-                 preview_at=stale.replace(tzinfo=None).isoformat(),
-                 preview_read_state=False), listing,
-        ))
+            validate_generated_body("Первое. Второе. Третье.", kind="followup")
 
 
 class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
@@ -276,10 +238,7 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 store.close()
 
-    async def test_post_bootstrap_inbound_retries_generation_after_provider_failure(self):
-        class ProviderExecutionError(Exception):
-            pass
-
+    async def test_post_bootstrap_inbound_retries_after_any_generation_failure(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = Store(Path(temp_dir) / "worker.sqlite3")
             try:
@@ -303,7 +262,7 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
                 page = object()
                 with patch(
                     "avito_worker.humanizer.generate_chat_reply",
-                    side_effect=[ProviderExecutionError("provider unavailable"), "Dobrý deň."],
+                    side_effect=[ValueError("invalid generated response"), "Dobrý deň."],
                 ) as generate, patch(
                     "avito_worker.autonomous.send_autonomous_message",
                     new=AsyncMock(return_value={"status": "sent"}),
@@ -504,6 +463,93 @@ class AutonomousBootstrapGuardTests(unittest.IsolatedAsyncioTestCase):
                 kind="followup", body="Когда вам удобно провести пробное занятие?",
                 expected_account_name="Owner",
             )
+
+    async def test_exact_worker_composer_draft_resumes_single_click_send(self):
+        from avito_worker.autonomous_sender import (
+            _SOURCE_CHECK_JS, send_autonomous_message,
+        )
+
+        class Locator:
+            def __init__(self, page, kind):
+                self.page, self.kind = page, kind
+
+            async def count(self):
+                return 1
+
+            async def evaluate(self, _script):
+                return self.page.composer
+
+            async def fill(self, value):
+                self.page.fill_calls += 1
+                self.page.composer = value
+
+            async def is_enabled(self):
+                return True
+
+            async def click(self, **_kwargs):
+                self.page.clicks += 1
+                self.page.composer = ""
+
+        class Page:
+            def __init__(self, body):
+                self.composer = body
+                self.clicks = self.fill_calls = 0
+
+            async def evaluate(self, script, _argument=None):
+                if script == _SOURCE_CHECK_JS:
+                    if self.clicks:
+                        return {
+                            "targetMatches": True, "accountVerified": True,
+                            "latestSourceMatches": True, "outgoingMatches": 1,
+                            "newMessageId": "confirmed-id",
+                            "newMessageAt": "2026-12-12T06:00:00+00:00",
+                        }
+                    return {
+                        "targetMatches": True, "accountVerified": True,
+                        "latestSourceMatches": True, "outgoingMatches": 0,
+                    }
+                return {}
+
+            def locator(self, selector):
+                return Locator(self, selector)
+
+            async def wait_for_timeout(self, _ms):
+                return None
+
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / "worker.sqlite3")
+            now = datetime.now(UTC).isoformat()
+            chat = Chat(
+                "resume-draft-chat", "Synthetic", (
+                    Message("source", "in", "Подскажите, пожалуйста", now),
+                ), listing_id="listing",
+            )
+            store.ingest([chat], bootstrap=True)
+            body = "Здравствуйте, спасибо за ваш вопрос"
+            page = Page(body)
+            try:
+                with patch(
+                    "avito_worker.autonomous_sender.normalize_send_ui_snapshot",
+                    return_value={
+                        "account_verified": True,
+                        "composer_candidates": [{}],
+                        "send_button_candidates": [{}],
+                    },
+                ):
+                    result = await send_autonomous_message(
+                        page=page, store=store, chat=chat,
+                        source_message_id="source", source_direction="in",
+                        kind="reply", body=body,
+                        expected_account_name="Synthetic Seller",
+                    )
+                self.assertEqual(result["status"], "sent")
+                self.assertEqual(page.fill_calls, 0)
+                self.assertEqual(page.clicks, 1)
+                self.assertEqual(store.autonomous_send_item(
+                    chat_id=chat.chat_id, source_message_id="source", kind="reply",
+                )["status"], "sent")
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":
