@@ -67,12 +67,21 @@ _SOURCE_CHECK_JS = r"""(arg) => {
     ? ('value' in composer ? composer.value : (composer.innerText || composer.textContent || '')) : null;
   const matches = messages.filter(message => message && message.direction === 'out'
     && norm(message.text) === norm(arg.body) && !arg.beforeIds.includes(message.id));
+  const platformEvents = allRoots.map(el => {
+    const marker = el.querySelector('[data-marker="platformMessage/text"]');
+    return marker ? norm(marker.innerText || marker.textContent || el.innerText || el.textContent || '') : '';
+  }).filter(Boolean);
+  const emptyChatCreated = platformEvents.length > 0 && platformEvents.every(text =>
+    /^✏️?\s*пользователь создал чат, но пока ничего не написал\.\s*напишите первыми и ускорьте вашу сделку!?$/iu.test(text)
+  );
   return {
     targetMatches: location.origin === 'https://www.avito.ru' && route
       && decodeURIComponent(route[1]) === arg.chatId,
     accountVerified: !!profileName && norm(profileName) === norm(arg.expectedAccountName),
-    latestSourceMatches: messages.length > 0 && messages[messages.length - 1]?.id === arg.sourceMessageId
-      && messages[messages.length - 1]?.direction === arg.sourceDirection,
+    latestSourceMatches: arg.kind === 'chat_welcome'
+      ? arg.sourceDirection === 'system' && emptyChatCreated && messages.length === 0
+      : messages.length > 0 && messages[messages.length - 1]?.id === arg.sourceMessageId
+        && messages[messages.length - 1]?.direction === arg.sourceDirection,
     outgoingMatches: matches.length,
     newMessageId: matches.length === 1 ? matches[0].id : '',
     newMessageAt: matches.length === 1 ? matches[0].at : '',
@@ -172,12 +181,14 @@ async def send_autonomous_message(
     allowed_contact_handle: str | None = None,
 ) -> dict[str, str]:
     """Send one authorized message; every clicked attempt is single-use."""
-    expected_direction = "in" if kind == "reply" else "out" if kind == "followup" else ""
+    expected_direction = "in" if kind == "reply" else "out" if kind == "followup" else "system" if kind == "chat_welcome" else ""
     if not expected_direction or source_direction != expected_direction:
         raise OperationBlocked("The send candidate does not match its verified source direction.")
-    if kind not in {"reply", "followup"}:
+    if kind not in {"reply", "followup", "chat_welcome"}:
         raise OperationBlocked("Unsupported autonomous message kind.")
-    if not chat.messages or chat.messages[-1].message_id != source_message_id:
+    if kind == "chat_welcome" and (source_message_id or chat.platform_event != "empty_chat_created" or chat.messages or chat.preview_read_state is None):
+        raise OperationBlocked("The chat-created welcome lacks a verified empty-chat trigger.")
+    if kind != "chat_welcome" and (not chat.messages or chat.messages[-1].message_id != source_message_id):
         raise ReconRequired("The source message is no longer the latest verified conversation event.")
     validate_generated_body(body, kind=kind, language=language)
     handles = _USERNAME_OR_TELEGRAM_LINK.findall(body)
@@ -191,10 +202,9 @@ async def send_autonomous_message(
         or not any(handle.casefold() == allowed_contact_handle.casefold() for handle in handles)
     ):
         raise OperationBlocked("The configured contact may be shared only in a requested-contact reply.")
-    item = store.reserve_autonomous_send(
-        chat_id=chat.chat_id, source_message_id=source_message_id,
-        kind=kind, body=body,
-    )
+    item = (store.reserve_chat_welcome(chat_id=chat.chat_id, listing_id=chat.listing_id, body=body)
+            if kind == "chat_welcome" else store.reserve_autonomous_send(
+                chat_id=chat.chat_id, source_message_id=source_message_id, kind=kind, body=body))
     if item["status"] != "pending":
         return {"status": str(item["status"]), "chat_id": chat.chat_id}
 
@@ -294,7 +304,8 @@ async def send_autonomous_message(
         except Exception:
             pass
         raise ReconRequired("The visible send control changed before use.")
-    began = store.begin_autonomous_send(int(item["id"]))
+    began = (store.begin_chat_welcome(int(item["id"])) if kind == "chat_welcome"
+             else store.begin_autonomous_send(int(item["id"])))
     if not began:
         try:
             await composer.fill("")
@@ -326,15 +337,15 @@ async def send_autonomous_message(
         if verified.get("outgoingMatches") != 1 or not verified.get("newMessageId"):
             raise RuntimeError("The sent message is not uniquely visible with a stable new ID.")
     except asyncio.CancelledError:
-        store.finish_autonomous_send(int(item["id"]), confirmed=False)
+        (store.finish_chat_welcome if kind == "chat_welcome" else store.finish_autonomous_send)(int(item["id"]), confirmed=False)
         raise
     except Exception:
-        store.finish_autonomous_send(int(item["id"]), confirmed=False)
+        (store.finish_chat_welcome if kind == "chat_welcome" else store.finish_autonomous_send)(int(item["id"]), confirmed=False)
         LOGGER.error("send_confirmation_unknown phase=%s", phase)
         raise OperationBlocked("The send outcome is UNKNOWN. This source message will not be retried.") from None
 
     sent_message_id = str(verified.get("newMessageId", ""))
-    finalized = store.finish_autonomous_send(
+    finalized = (store.finish_chat_welcome if kind == "chat_welcome" else store.finish_autonomous_send)(
         int(item["id"]), confirmed=True, sent_message_id=sent_message_id,
     )
     if not finalized:
