@@ -10,6 +10,14 @@ from avito_worker.listing_config import load_listings
 
 
 class FollowupPersonaTests(unittest.TestCase):
+    def test_telegram_is_written_in_cyrillic_without_rewriting_urls(self):
+        from avito_worker.humanizer import _polish_message_end
+
+        self.assertEqual(
+            _polish_message_end("Напишите в Telegram или telegram; ссылка https://telegram.org"),
+            "Напишите в Телеграм или телеграм; ссылка https://telegram.org",
+        )
+
     def test_slovak_draft_gets_one_russian_only_regeneration(self):
         from avito_worker.humanizer import generate_chat_reply
         from avito_worker.listing_config import Listing
@@ -146,10 +154,16 @@ class FollowupPersonaTests(unittest.TestCase):
         from avito_worker.humanizer import run_followup_synthetic
         fixture = Path(__file__).parent / 'fixtures' / 'followup-synthetic.json'
         provider = MockProvider('Хотела бы продолжить наш разговор.')
-        with patch('humanizer_framework.OpenCodeCLIProvider', return_value=provider) as factory:
-            result = run_followup_synthetic(fixture, model='openai/test-model', use_existing_proxy=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / 'humanizer.env'
+            env_file.write_text('HUMANIZER_OPENCODE_EXECUTABLE=/configured/opencode\nHUMANIZER_OPENCODE_TIMEOUT=52\n')
+            with patch.dict('os.environ', {'HUMANIZER_ENV_FILE': str(env_file)}, clear=False):
+                with patch('humanizer_framework.OpenCodeCLIProvider', return_value=provider) as factory:
+                    result = run_followup_synthetic(fixture, model='openai/test-model', use_existing_proxy=True)
         self.assertEqual(result['status'], 'ok')
         self.assertFalse(factory.call_args.kwargs['strip_proxy_environment'])
+        self.assertEqual(factory.call_args.kwargs['executable'], '/configured/opencode')
+        self.assertEqual(factory.call_args.kwargs['timeout_seconds'], 52)
         with self.assertRaises(ValueError):
             run_followup_synthetic(fixture, use_existing_proxy=True)
 

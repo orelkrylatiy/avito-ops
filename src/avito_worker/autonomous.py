@@ -42,6 +42,19 @@ def _fresh_empty_chat_welcome(chat, listing) -> bool:
     return timedelta(0) <= age <= timedelta(hours=24)
 
 
+def _record_sent_chat_welcome(store, chat, listing, result, body: str) -> int:
+    """Persist the visible welcome message and schedule the first follow-up."""
+    if result.get("status") != "sent" or not result.get("message_id"):
+        return 0
+    sent = Message(
+        message_id=result["message_id"], direction="out", text=body,
+        at=result.get("sent_at") or datetime.now(UTC).isoformat(),
+    )
+    sent_chat = replace(chat, messages=(sent,), platform_event="")
+    store.ingest([sent_chat])
+    return store.plan_observed_followups([sent_chat], {listing.id: listing})
+
+
 def make_chat_handler(
     *, store, listings: dict, provider, expected_account_name: str,
     process_existing_unanswered: bool = False,
@@ -65,10 +78,14 @@ def make_chat_handler(
         try:
             if chat.platform_event == "empty_chat_created":
                 store.ingest([chat])
-                if not _fresh_empty_chat_welcome(chat, listing) or not listing.chat_created_welcome:
+                if not _fresh_empty_chat_welcome(chat, listing):
                     counts["skipped"] += 1
                     return
-                body = listing.chat_created_welcome.replace("Ё", "Е").replace("ё", "е")
+                welcome = listing.chat_created_welcome or (
+                    "Здравствуйте! Помогу с занятиями по словацкому. "
+                    "Подскажите, пожалуйста, для какой цели вы хотите изучать язык? 😊"
+                )
+                body = welcome.replace("Ё", "Е").replace("ё", "е")
                 body = re.sub(r"\s*[—–]\s*", ", ", body).rstrip(" ,")
                 existing = store.reserve_chat_welcome(chat_id=chat.chat_id, listing_id=listing.id, body=body)
                 if existing["status"] != "pending":
@@ -79,6 +96,10 @@ def make_chat_handler(
                     source_direction="system", kind="chat_welcome", body=body,
                     expected_account_name=expected_account_name,
                 )
+                if result.get("status") == "sent":
+                    planned = _record_sent_chat_welcome(store, chat, listing, result, body)
+                    if planned:
+                        LOGGER.info("chat_welcome_followup_planned count=%d", planned)
                 counts["replies_sent" if result.get("status") == "sent" else "skipped"] += 1
                 return
             # Repeated snapshots are expected. The stable source timestamp
@@ -359,4 +380,9 @@ def create_provider():
         timeout_seconds=timeout,
         strip_proxy_environment=True,
     )
-    return HarnessProvider([openai_account, default_provider()])
+    fallbacks = [
+        provider
+        for provider in default_provider().providers
+        if getattr(provider, "name", None) != openai_account.name
+    ]
+    return HarnessProvider([openai_account, *fallbacks])

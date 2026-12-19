@@ -174,12 +174,13 @@ CREATE TRIGGER IF NOT EXISTS chat_welcome_outbox_immutable_body
 BEFORE UPDATE OF body, body_sha256, trigger_kind ON chat_welcome_outbox
 BEGIN SELECT RAISE(ABORT, 'welcome outbox body is immutable'); END;
 CREATE TABLE IF NOT EXISTS conversation_followup_attempts (
-    chat_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
     source_message_id TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('sending','sent','unknown','history_detected')),
     attempted_at_utc TEXT NOT NULL,
     confirmed_at_utc TEXT,
     sent_message_id TEXT,
+    PRIMARY KEY(chat_id, source_message_id),
     FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
 );
 CREATE TABLE IF NOT EXISTS telegram_notification_outbox (
@@ -335,6 +336,23 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA busy_timeout=10000")
             self.db.executescript(SCHEMA)
+            followup_pk = [row[1] for row in self.db.execute(
+                "PRAGMA table_info(conversation_followup_attempts)" ) if row[5]]
+            if followup_pk == ["chat_id"]:
+                self.db.executescript("""
+                    ALTER TABLE conversation_followup_attempts RENAME TO followup_attempts_legacy;
+                    CREATE TABLE conversation_followup_attempts (
+                        chat_id TEXT NOT NULL, source_message_id TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN ('sending','sent','unknown','history_detected')),
+                        attempted_at_utc TEXT NOT NULL, confirmed_at_utc TEXT, sent_message_id TEXT,
+                        PRIMARY KEY(chat_id,source_message_id),
+                        FOREIGN KEY(chat_id,source_message_id) REFERENCES messages(chat_id,message_id)
+                    );
+                    INSERT OR IGNORE INTO conversation_followup_attempts
+                    SELECT chat_id,source_message_id,status,attempted_at_utc,confirmed_at_utc,sent_message_id
+                    FROM followup_attempts_legacy;
+                    DROP TABLE followup_attempts_legacy;
+                """)
             chat_columns = {row[1] for row in self.db.execute("PRAGMA table_info(chats)")}
             if "last_observed_message_id" not in chat_columns:
                 self.db.execute("ALTER TABLE chats ADD COLUMN last_observed_message_id TEXT")
@@ -482,15 +500,20 @@ class Store:
             # One follow-up attempt per conversation, including an outcome
             # that is still uncertain after the one permitted UI click.
             # A later seller message must not reopen this cold-contact path.
-            if self.db.execute(
-                "SELECT 1 FROM conversation_followup_attempts WHERE chat_id=? LIMIT 1",
-                (chat_id,),
-            ).fetchone():
+            attempt_count = self.db.execute(
+                "SELECT COUNT(*) FROM conversation_followup_attempts a "
+                "JOIN messages m ON m.chat_id=a.chat_id AND m.message_id=a.source_message_id "
+                "WHERE a.chat_id=? AND m.sent_at>COALESCE((SELECT MAX(sent_at) FROM messages "
+                "WHERE chat_id=? AND direction='in'),'0001')", (chat_id, chat_id),
+            ).fetchone()[0]
+            if attempt_count >= listing.follow_up_max_attempts:
                 return False
             if self.db.execute(
-                "SELECT 1 FROM autonomous_outbox WHERE chat_id=? AND kind='followup' "
-                "AND status IN ('sending','sent','unknown') LIMIT 1",
-                (chat_id,),
+                "SELECT 1 FROM autonomous_outbox o JOIN messages m "
+                "ON m.chat_id=o.chat_id AND m.message_id=o.source_message_id "
+                "WHERE o.chat_id=? AND o.source_message_id=? AND o.kind='followup' "
+                "AND o.status IN ('sending','sent','unknown') LIMIT 1",
+                (chat_id, outbound_message_id),
             ).fetchone():
                 return False
             # Only one active follow-up may exist for a conversation. Different
@@ -506,10 +529,6 @@ class Store:
                 (chat_id, outbound_message_id),
             ).fetchone()
             if not row or row[1] != listing.id or row[2] != outbound_message_id:
-                return False
-            if not self.db.execute(
-                "SELECT 1 FROM messages WHERE chat_id=? AND direction='in' LIMIT 1", (chat_id,)
-            ).fetchone():
                 return False
             try:
                 sent_at = datetime.fromisoformat(row[0])
@@ -528,7 +547,7 @@ class Store:
             return cursor.rowcount == 1
 
     def plan_observed_followups(self, chats: list[Chat], listings: dict) -> int:
-        """Schedule at most one plan for a verified unanswered seller reply.
+        """Schedule one follow-up for a verified seller message with no reply.
 
         The reader must supply stable message IDs, explicit direction and
         timezone-aware timestamps. A plan may cover an unanswered seller message
@@ -559,15 +578,11 @@ class Store:
                 continue
             outbound = chat.messages[-1]
             if self.db.execute(
-                "SELECT 1 FROM conversation_followup_attempts WHERE chat_id=? LIMIT 1",
-                (chat.chat_id,),
-            ).fetchone():
-                self.cancel_followups(chat.chat_id, reason="attempt_already_recorded")
-                continue
-            if self.db.execute(
-                "SELECT 1 FROM autonomous_outbox WHERE chat_id=? AND kind='followup' "
-                "AND status IN ('sending','sent','unknown') LIMIT 1",
-                (chat.chat_id,),
+                "SELECT 1 FROM autonomous_outbox o JOIN messages m "
+                "ON m.chat_id=o.chat_id AND m.message_id=o.source_message_id "
+                "WHERE o.chat_id=? AND o.source_message_id=? AND o.kind='followup' "
+                "AND o.status IN ('sending','sent','unknown') LIMIT 1",
+                (chat.chat_id, outbound.message_id),
             ).fetchone():
                 continue
             row = self.db.execute(
@@ -989,12 +1004,14 @@ class Store:
         now = utc_now()
         with self.db:
             if kind == "followup" and self.db.execute(
-                "SELECT 1 FROM conversation_followup_attempts WHERE chat_id=? LIMIT 1",
-                (chat_id,),
-            ).fetchone():
+                "SELECT COUNT(*) FROM conversation_followup_attempts a "
+                "JOIN messages m ON m.chat_id=a.chat_id AND m.message_id=a.source_message_id "
+                "WHERE a.chat_id=? AND m.sent_at>COALESCE((SELECT MAX(sent_at) FROM messages "
+                "WHERE chat_id=? AND direction='in'),'0001')", (chat_id, chat_id),
+            ).fetchone()[0] >= 5:
                 from .guards import OperationBlocked
 
-                raise OperationBlocked("A follow-up was already attempted in this conversation.")
+                raise OperationBlocked("The five follow-up attempts for this silence period are used.")
             self.db.execute(
                 "INSERT OR IGNORE INTO autonomous_outbox"
                 "(chat_id,source_message_id,kind,body,body_sha256,source_sha256,status,created_at_utc) "

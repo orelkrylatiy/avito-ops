@@ -66,6 +66,7 @@ class Listing:
     trial_invitation_template: str | None = None
     follow_up_enabled: bool = False
     follow_up_delay_minutes: int = 1440
+    follow_up_max_attempts: int = 1
     quiet_hours_enabled: bool = True
     quiet_hours_start: time = time(22)
     quiet_hours_end: time = time(9)
@@ -214,7 +215,7 @@ def _parse_voice(raw) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     return description.strip(), prefer, avoid
 
 
-def _parse_automation(raw) -> tuple[bool, int, bool, time, time, str]:
+def _parse_automation(raw) -> tuple[bool, int, int, bool, time, time, str]:
     if not isinstance(raw, dict) or set(raw) - {"follow_up"}:
         raise ValueError("invalid automation settings")
     follow = raw.get("follow_up", {})
@@ -226,8 +227,9 @@ def _parse_automation(raw) -> tuple[bool, int, bool, time, time, str]:
     delay = follow.get("delay_minutes", 1440)
     if type(enabled) is not bool or type(delay) is not int or delay < 0:
         raise ValueError("invalid follow-up settings")
-    if type(follow.get("max_attempts", 1)) is not int or follow.get("max_attempts", 1) != 1:
-        raise ValueError("only one follow-up attempt is currently supported")
+    max_attempts = follow.get("max_attempts", 5)
+    if type(max_attempts) is not int or not 1 <= max_attempts <= 5:
+        raise ValueError("follow-up max_attempts must be between 1 and 5")
     quiet = follow.get("quiet_hours", {})
     if not isinstance(quiet, dict) or set(quiet) - {"enabled", "start", "end", "timezone"}:
         raise ValueError("invalid quiet hours")
@@ -243,7 +245,7 @@ def _parse_automation(raw) -> tuple[bool, int, bool, time, time, str]:
         raise ValueError("invalid quiet hours") from exc
     if quiet_start.tzinfo or quiet_end.tzinfo or quiet_start == quiet_end:
         raise ValueError("invalid quiet hours")
-    return enabled, delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone
+    return enabled, delay, max_attempts, quiet_enabled, quiet_start, quiet_end, quiet_timezone
 
 
 def _load_shared_playbook(path: str | Path | None) -> str:
@@ -382,7 +384,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
             )
         except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
             raise ValueError(f"invalid trial schedule: {expected_id}") from exc
-    follow_enabled, follow_delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
+    follow_enabled, follow_delay, follow_max_attempts, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
         _parse_automation(raw.get("automation", {}))
     )
     return Listing(
@@ -402,6 +404,7 @@ def _parse_persona(raw: dict, expected_id: str, *, timezone: str,
         trial_invitation_template=trial_template,
         follow_up_enabled=follow_enabled,
         follow_up_delay_minutes=follow_delay,
+        follow_up_max_attempts=follow_max_attempts,
         quiet_hours_enabled=quiet_enabled,
         quiet_hours_start=quiet_start,
         quiet_hours_end=quiet_end,
@@ -495,7 +498,7 @@ def _load_legacy_v1(data: dict, *, shared_playbook: str) -> dict[str, Listing]:
             raise ValueError("invalid persona context")
         voice_description, voice_prefer, voice_avoid = _parse_voice(item.get("voice", {}))
         offer = _parse_offer(item.get("offer", {}), facts)
-        follow_enabled, follow_delay, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
+        follow_enabled, follow_delay, follow_max_attempts, quiet_enabled, quiet_start, quiet_end, quiet_timezone = (
             _parse_automation(item.get("automation", {}))
         )
         listing = Listing(
@@ -515,6 +518,7 @@ def _load_legacy_v1(data: dict, *, shared_playbook: str) -> dict[str, Listing]:
             persona_instructions=instructions.strip(),
             follow_up_enabled=follow_enabled,
             follow_up_delay_minutes=follow_delay,
+            follow_up_max_attempts=follow_max_attempts,
             quiet_hours_enabled=quiet_enabled,
             quiet_hours_start=quiet_start,
             quiet_hours_end=quiet_end,

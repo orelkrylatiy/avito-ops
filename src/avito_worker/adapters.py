@@ -929,8 +929,31 @@ class LiveCDPReader:
         except ImportError as exc:
             raise RuntimeError("Install optional browser dependency: pip install -e '.[browser]'") from exc
 
-        # Verify the inbox before any click. Route reads are driven by row
-        # metadata changes and unread state; the inbox itself is not scrolled.
+        # The channel list can retain a virtualized mid-list scroll position
+        # across worker restarts. Return it to the newest conversations before
+        # observing rows, or new messages near the top can remain invisible.
+        await page.evaluate(r"""() => {
+          const root = document.querySelector('[data-marker="channels/list"]');
+          if (!root) return false;
+          const descendants = [...root.querySelectorAll('*')];
+          let node = root;
+          const ancestors = [];
+          while (node && node !== document.body) { ancestors.push(node); node = node.parentElement; }
+          const candidates = [...descendants, ...ancestors];
+          const scrollable = candidates.find(el => {
+            const style = getComputedStyle(el);
+            return el.scrollHeight > el.clientHeight + 1 &&
+              (style.overflowY === 'auto' || style.overflowY === 'scroll');
+          });
+          if (scrollable && scrollable.scrollTop !== 0) {
+            scrollable.scrollTop = 0;
+            scrollable.dispatchEvent(new Event('scroll', {bubbles: true}));
+          }
+          return true;
+        }""")
+        await page.wait_for_timeout(250)
+        # Verify the inbox before any click. Route reads are then driven by row
+        # metadata changes and unread state among the newest channels.
         state = await page.evaluate(_LIVE_SNAPSHOT_JS, self.expected_account_name)
         if state.get("account_verified") is not True:
             raise HumanRequired("The visible Avito profile does not match the configured account.")

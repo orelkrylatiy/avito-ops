@@ -411,7 +411,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
         with patch("humanizer_framework.CommunicationFramework", FakeFramework):
             reply = generate_chat_reply(listing, conversation, provider=None)
         self.assertIn("Когда будете готовы", reply)
-        self.assertIn("удобное время в Telegram", reply)
+        self.assertIn("удобное время в Телеграм", reply)
         self.assertNotIn("проверю", reply.casefold())
         self.assertNotIn("какое время", reply.casefold())
 
@@ -460,7 +460,7 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             )
         self.assertFalse(body.startswith("Здравствуйте"))
         self.assertIn("индивидуальное пробное завтра", body)
-        self.assertIn("Telegram", body)
+        self.assertIn("Телеграм", body)
         self.assertNotRegex(body, r"\b\d{1,2}:\d{2}\b")
         self.assertNotIn(";", body)
         self.assertFalse(body.endswith("."))
@@ -923,6 +923,35 @@ class SalesPlaybookRequestTests(unittest.TestCase):
             ),
         )
         self.assertIn("повторно её не предлагай", "\n".join(used.business_rules))
+
+    def test_russian_price_not_suitable_is_handled_with_pair_and_short_format_options(self):
+        listing = self.listing(
+            offer=Offer(
+                price_rub=2000,
+                price_unit="час",
+                pair_price_rub=1500,
+                pair_price_unit="час",
+            ),
+        )
+        plan = SalesEngine().plan_reply(
+            listing,
+            SalesRuntimeContext(),
+            latest_message="Спасибо, но стоимость занятий, к сожалению, не подходит",
+            conversation=[
+                ("user", "Сколько стоит индивидуальное занятие?"),
+                ("assistant", "Индивидуальное занятие стоит 2 000 ₽ за час."),
+                ("assistant", "Вам удобно провести пробное завтра?"),
+                ("assistant", "Давайте проведем пробное?"),
+                ("user", "Спасибо, но стоимость занятий, к сожалению, не подходит"),
+            ],
+        )
+        self.assertTrue(plan.allowed)
+        self.assertEqual(plan.action, "handle_price_objection")
+        self.assertEqual(plan.context["offer"]["pair_price_rub"], 1500)
+        rules = "\n".join(plan.business_rules)
+        self.assertIn("1500 ₽ за час", rules)
+        self.assertIn("короткие занятия по 30 минут", rules)
+        self.assertIn("Не называй цену за 30 минут", rules)
 
     def test_unknown_schedule_never_becomes_a_free_slot(self):
         plan = SalesEngine().plan_reply(

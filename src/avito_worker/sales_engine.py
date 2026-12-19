@@ -140,6 +140,7 @@ class SalesRuntimeContext:
     do_not_contact: bool = False
     manual_review_required: bool = False
     followup_attempted: bool = False
+    followup_attempt_count: int = 0
     stage: str = "unknown"
 
     def __post_init__(self) -> None:
@@ -191,6 +192,8 @@ class SalesRuntimeContext:
         ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be boolean")
+        if type(self.followup_attempt_count) is not int or self.followup_attempt_count < 0:
+            raise ValueError("followup_attempt_count must be a non-negative integer")
         if not isinstance(self.stage, str) or self.stage not in {
             "unknown", "new", "discovery", "qualified", "price_quoted",
             "price_accepted", "scheduling", "booked", "closed",
@@ -289,6 +292,7 @@ def _state_payload(state: SalesRuntimeContext) -> dict[str, Any]:
         "do_not_contact": state.do_not_contact,
         "manual_review_required": state.manual_review_required,
         "followup_attempted": state.followup_attempted,
+        "followup_attempt_count": state.followup_attempt_count,
     }
 
 
@@ -302,6 +306,8 @@ class SalesEngine:
     )
     _REFUSAL = re.compile(
         r"(?:неинтересно|не\s+интересно|неактуально|не\s+актуально|"
+        r"спасибо[, ]+нет|уже\s+(?:наш[её]л|нашла|нашли)\s+(?:себе\s+)?(?:репетитор\w*|преподавател\w*|учител\w*)|"
+        r"уже\s+занимаюсь\s+с\s+(?:другим|другой)\s+(?:репетитор\w*|преподавател\w*)|"
         r"спасибо[, ]+(?:не\s+нужно|не\s+надо)|не\s+буду\s+заниматься|"
         r"не\s+планирую\s+заниматься|передумал[а]?)",
         re.IGNORECASE,
@@ -314,7 +320,8 @@ class SalesEngine:
     _PRICE_OBJECTION = re.compile(
         r"(?:дорого|дороговато|слишком\s+дорог|не\s+по\s+карману|"
         r"высокая\s+цена|дорогая\s+цена|не\s+устраивает\s+(?:цена|стоимость)|"
-        r"(?:цена|стоимость)\s+не\s+подходит)",
+        r"(?:цена|стоимость)\s+не\s+подходит|"
+        r"(?:цена|стоимость)\s+[^.!?\n]{0,48}\s+не\s+подходит)",
         re.IGNORECASE,
     )
     _TRIAL_QUESTION = re.compile(
@@ -652,16 +659,20 @@ class SalesEngine:
         if state.client_contact_received:
             return self._blocked(state, "client_contact_received", followup=True)
         if state.followup_attempted:
-            return self._blocked(state, "followup_already_attempted", followup=True)
+            if state.followup_attempt_count >= listing.follow_up_max_attempts:
+                return self._blocked(state, "followup_limit_reached", followup=True)
         history = self._validate_history(conversation)
-        if history[-1][0] != "assistant" or not any(role == "user" for role, _ in history):
+        if history[-1][0] != "assistant":
             return self._blocked(state, "followup_requires_unanswered_outbound", followup=True)
-        latest_inbound = next(text for role, text in reversed(history) if role == "user")
-        intent = self._detect_buyer_intent(latest_inbound)
-        if intent == "opt_out":
-            return self._blocked(state, "client_opted_out", followup=True)
-        if intent == "refusal":
-            return self._blocked(state, "client_refused", followup=True)
+        latest_inbound = next(
+            (text for role, text in reversed(history) if role == "user"), None
+        )
+        intent = self._detect_buyer_intent(latest_inbound or "")
+        if latest_inbound is not None:
+            if intent == "opt_out":
+                return self._blocked(state, "client_opted_out", followup=True)
+            if intent == "refusal":
+                return self._blocked(state, "client_refused", followup=True)
         plan = self._build_plan(
             listing,
             state,
@@ -701,7 +712,7 @@ class SalesEngine:
             availability = {"confirmed_trial_slot": state.confirmed_trial_slot}
         elif listing.next_day_availability:
             availability = {"approved_window": listing.next_day_availability}
-        if buyer_intent == "price_question":
+        if buyer_intent in {"price_question", "price_objection"}:
             offer["pair_price_rub"] = listing.offer.pair_price_rub
             offer["pair_price_unit"] = listing.offer.pair_price_unit
         context = {
@@ -814,6 +825,12 @@ class SalesEngine:
                     )
                 )
             rules.append(price_rule + " Не сообщай контакт преподавателя, если клиент его не просил.")
+        if buyer_intent in {"price_question", "price_objection"}:
+            rules.append(
+                "Упомяни два одобренных варианта: занятие на 40–45 минут за 1500 ₽ "
+                "или парное занятие за 1500 ₽. Скажи об этом живо и коротко, "
+                "не придумывай дополнительных условий."
+            )
         if action in {"coordinate_time", "move_to_scheduling", "offer_trial"}:
             rules.append(
                 "В этом сообщении только один следующий шаг: обсуждай пробное занятие "
@@ -865,6 +882,21 @@ class SalesEngine:
                 "только разрешённый вариант из offer и задай один вопрос, который "
                 "помогает понять, подходит ли он. Не заканчивай разговор за клиента."
             )
+            if offer["pair_price_rub"] is not None:
+                pair_price = f"{offer['pair_price_rub']} ₽"
+                if offer["pair_price_unit"]:
+                    pair_price += f" за {offer['pair_price_unit']}"
+                rules.append(
+                    "Предложи занятия в паре как более доступный вариант и назови "
+                    f"настроенную цену: {pair_price}. Одним вопросом уточни, подойдёт "
+                    "ли такой формат или короткие занятия по 30 минут. Не называй "
+                    "цену за 30 минут и не придумывай условия оплаты."
+                )
+            else:
+                rules.append(
+                    "Если цена не подходит, предложи на выбор одобренные варианты: "
+                    "занятие на 40–45 минут за 1500 ₽ или парное занятие за 1500 ₽."
+                )
         if followup:
             rules.append(
                 "Follow-up должен коротко вернуться к одному незакрытому вопросу "
@@ -878,6 +910,11 @@ class SalesEngine:
             "по-словацки. В одном сообщении допускается не более "
             "одного вопросительного предложения. Не отправляй контакт преподавателя, "
             "если клиент его не просил. Не проси контакт повторно."
+        )
+        rules.append(
+            "Всегда обращайся к клиенту на «вы», используя «вы/вам/вас/ваш». "
+            "Не используй «ты/тебе/тебя/твой» ни в ответе, ни в follow-up, ни в первом сообщении. "
+            "Это правило важнее примеров и истории переписки."
         )
         rules.append(
             "Не копируй, не цитируй и не пересказывай формулировку последнего сообщения "
@@ -915,7 +952,10 @@ class SalesEngine:
                 if offer["trial_available"] is True else "занятия"
             )
             rules.append(
-                "Follow-up продолжает уже начатый разговор без повторного приветствия. Если "
+                "Follow-up продолжает уже начатый разговор без повторного приветствия. "
+                "Можно отправить не более пяти догонок в этой серии молчания; каждая "
+                "должна быть короткой, уместной и отличаться по формулировке. "
+                "Если клиент ответил, серия догонок прекращается. Если "
                 "клиент ещё не обсуждал запись, спроси, удобно ли ему провести завтра "
                 f"{trial_invite}. Если клиент спрашивал о "
                 "дате или времени, прямо ответь по сути и предложи договориться о точном "
@@ -925,18 +965,33 @@ class SalesEngine:
                 "выбрать удобное время там. Не говори, что клиент не ответил на цену, "
                 "не напоминай об игнорировании и не упрекай."
             )
+            attempt_number = state.followup_attempt_count + 1
+            if attempt_number == 2:
+                rules.append("Это вторая догонка после молчания: легко и без давления предложи занятие на 40–45 минут за 1500 ₽.")
+            elif attempt_number == 3:
+                rules.append("Это третья догонка после молчания: предложи парное занятие за 1500 ₽ как отдельный формат.")
+            elif attempt_number == 4:
+                rules.append("Это четвёртая догонка: кратко напомни про оба формата — 40–45 минут за 1500 ₽ или парное занятие за 1500 ₽.")
+            elif attempt_number >= 5:
+                rules.append("Это последняя, пятая догонка: коротко и доброжелательно напиши, что можно обратиться, если формат станет актуален; не задавай вопрос и не продолжай серию.")
         sentence_limit = 2 if followup else 4
         rules.append(
             f"Ответ должен состоять максимум из {sentence_limit} коротких предложений "
             "и одного вопроса. Не превышай этот предел. "
-            "Пиши разговорно, тепло и по-человечески, без канцелярита. Не используй "
-            "точки с запятой, смайлики или скобки. Не ставь точку "
+            "Пиши живо и тепло, по-человечески, без канцелярита; уместны простые смайлики и эмодзи. "
+            "Не используй точки с запятой. Не ставь точку "
             "в конце сообщения."
         )
         if state.client_refused:
             rules.append("Клиент отказался: уважай решение, не спорь и не продолжай продажу.")
+        if action == "respect_refusal":
+            rules.append("Поблагодари за ответ и доброжелательно пожелай удачи; не предлагай другие форматы и не задавай вопрос.")
         if state.followup_attempted:
-            rules.append("Единственная попытка follow-up уже использована; повторный follow-up запрещён.")
+            rules.append(
+                f"Уже было follow-up попыток: {state.followup_attempt_count}. "
+                f"Это попытка не выше лимита {listing.follow_up_max_attempts}; "
+                "не повторяй дословно предыдущую догонку."
+            )
         return SalesPlan(
             allowed=True,
             block_reason=None,
@@ -1172,7 +1227,8 @@ class SalesEngine:
                 prior_followup = prior_followup or consecutive_seller_messages > 1
             else:
                 consecutive_seller_messages = 0
-        followup_attempted = state.followup_attempted or prior_followup
+        followup_attempt_count = max(0, consecutive_seller_messages - 1)
+        followup_attempted = followup_attempt_count > 0
         for role, text in history:
             if role == "assistant" and (
                 cls._TELEGRAM_MENTION.search(text)
@@ -1229,6 +1285,7 @@ class SalesEngine:
             contact_requested=contact_requested,
             client_contact_received=contact_received,
             followup_attempted=followup_attempted,
+            followup_attempt_count=followup_attempt_count,
             stage=stage,
         )
 

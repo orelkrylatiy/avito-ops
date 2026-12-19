@@ -258,6 +258,12 @@ def _validate_russian_or_retry(
 
 def _polish_message_end(body: str) -> str:
     """Correct a known price-word transposition and trim short-message endings."""
+    body = re.sub(
+        r"(?<![\w@./:])telegram(?![\w@./-])",
+        lambda match: "Телеграм" if match.group(0)[0].isupper() else "телеграм",
+        body,
+        flags=re.IGNORECASE,
+    )
     body = re.sub(r"\bсотит\b", "стоит", body, flags=re.IGNORECASE)
     return re.sub(r"[.\s]+$", "", body.strip())
 
@@ -460,6 +466,12 @@ def run_followup_synthetic(path, *, model=None, use_existing_proxy=False):
     if use_existing_proxy and not model:
         raise ValueError("Existing proxy option requires an explicit OpenCode model")
     os.environ["HUMANIZER_TELEMETRY"] = "0"
+    if model:
+        # Match the worker's configured OpenCode executable and timeout. The
+        # synthetic CLI leg must exercise the same provider setup as production.
+        from .autonomous import _load_humanizer_environment
+
+        _load_humanizer_environment()
     payload = _synthetic_payload(path, task="follow-up")
     listing = _load_synthetic_listing(payload["listing"])
     conversation = _synthetic_conversation(payload["conversation"])
@@ -467,7 +479,8 @@ def run_followup_synthetic(path, *, model=None, use_existing_proxy=False):
     provider = (
         OpenCodeCLIProvider(
             model=model,
-            timeout_seconds=90,
+            executable=os.environ.get("HUMANIZER_OPENCODE_EXECUTABLE", "opencode"),
+            timeout_seconds=int(os.environ.get("HUMANIZER_OPENCODE_TIMEOUT", "45")),
             strip_proxy_environment=not use_existing_proxy,
         )
         if model

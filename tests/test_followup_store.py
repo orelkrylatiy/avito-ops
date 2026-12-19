@@ -155,6 +155,42 @@ class FollowupStoreTests(unittest.TestCase):
             self.assertEqual(store.followup_plans()[0]['status'], 'cancelled')
             store.close()
 
+    def test_worker_cycle_plans_followup_when_seller_initiated_and_buyer_never_replied(self):
+        sent_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=2)
+        listing = Listing(
+            '1', 'Slovak', 'ru', 'ilya', True, 'Europe/Moscow',
+            follow_up_enabled=True, follow_up_delay_minutes=1440,
+            quiet_hours_enabled=False,
+        )
+        empty = Chat('chat', 'client', (), listing_id='1')
+        first_outbound = Chat('chat', 'client', (
+            Message('out1', 'out', 'Synthetic first outreach.', sent_at.isoformat()),
+        ), listing_id='1')
+
+        class Reader:
+            def __init__(self, chat):
+                self.chat = chat
+
+            async def read_chats(self):
+                return [self.chat]
+
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / 'state.db')
+            try:
+                asyncio.run(run_once(Reader(empty), store, bootstrap=True, listings={'1': listing}))
+                created = asyncio.run(run_once(Reader(first_outbound), store, listings={'1': listing}))
+                self.assertEqual(created['followup_plans_created'], 1)
+                row = store.db.execute(
+                    'SELECT scheduled_at_utc,status FROM followup_plans'
+                ).fetchone()
+                self.assertEqual(row[1], 'pending')
+                self.assertEqual(
+                    datetime.fromisoformat(row[0]),
+                    sent_at + timedelta(minutes=1440),
+                )
+            finally:
+                store.close()
+
     def test_price_answer_gets_one_followup_after_ten_minutes(self):
         from avito_worker.listing_config import Offer
 

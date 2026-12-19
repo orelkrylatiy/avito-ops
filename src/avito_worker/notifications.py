@@ -40,7 +40,7 @@ def _command_reply(command: str, store, status: dict[str, object] | None) -> str
             "(SELECT COUNT(*) FROM followup_outbox WHERE status='sent'), "
             "(SELECT COUNT(*) FROM telegram_subscribers WHERE active=1)"
         ).fetchone()
-        return f"Сохранено сообщений: {counts[0]}; ответов отправлено: {counts[1]}; follow-up: {counts[2]}; подписчиков Telegram: {counts[3]}."
+        return f"Сохранено сообщений: {counts[0]}; ответов отправлено: {counts[1]}; follow-up: {counts[2]}; подписчиков Телеграм: {counts[3]}."
     return "Не понял команду. Отправьте /help для списка команд."
 
 

@@ -117,6 +117,10 @@ _FOLLOWUP_GREETING = re.compile(
     r"(?:\b|[!,.…:;—-])",
     re.IGNORECASE,
 )
+_INFORMAL_ADDRESS = re.compile(
+    r"\b(?:ты|тебе|тебя|тобой|твой|твоя|твоё|твоё|твое|твои|твоих|твоему|твоём|твоем)\b",
+    re.IGNORECASE,
+)
 _FOLLOWUP_CLOSURE = re.compile(
     r"(?:не\s+буду\s+(?:больше\s+)?отвлекать|удачи\s+с\s+учениками|"
     r"не\s+буду\s+больше\s+беспокоить|если\s+решите\s+попробовать|"
@@ -138,6 +142,8 @@ def validate_generated_body(body: str, *, kind: str, language: str = "ru") -> No
         raise OperationBlocked("Generated text does not pass the Russian-language check.")
     if _SLOVAK_MARKER.search(body) or _CZECH_MARKER.search(body):
         raise OperationBlocked("Generated text contains a Slovak or Czech language marker.")
+    if _INFORMAL_ADDRESS.search(body):
+        raise OperationBlocked("Customer messages must use formal Russian address.")
     if kind == "followup" and _FOLLOWUP_CLOSURE.search(body):
         raise OperationBlocked("A follow-up must continue the sales conversation, not close it.")
     if kind == "followup" and _FOLLOWUP_GREETING.match(body):

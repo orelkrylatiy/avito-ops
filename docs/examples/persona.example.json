@@ -42,7 +42,7 @@
     "follow_up": {
       "enabled": false,
       "delay_minutes": 1440,
-      "max_attempts": 1,
+      "max_attempts": 5,
       "quiet_hours": {
         "enabled": true,
         "start": "22:00",

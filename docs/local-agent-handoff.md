@@ -10,7 +10,7 @@ Build an Avito Messenger worker for the owner's manually authenticated browser. 
 - `src/avito_worker/autonomous.py` connects verified chats to Sales Engine and Humanizer. Replayed/bootstrapped incoming IDs are skipped.
 - `src/avito_worker/autonomous_sender.py` uses a durable single-use outbox, rechecks source/account/chat, clicks once, then requires one visible outgoing message with a stable ID. A post-click uncertainty becomes `unknown` and is never retried.
 - The Humanizer history cap is configured to 50 messages / 24,000 characters.
-- `scripts/run-worker.sh full` runs autonomous Slovak replies and one follow-up attempt per conversation, as explicitly requested by the owner. The local systemd service is active; its first post-fix cycle found no eligible sends.
+- `scripts/run-worker.sh full` runs Russian-language replies and up to five follow-ups during a silence period. Any buyer reply ends that follow-up sequence; explicit refusals receive one polite acknowledgement and no further sales messages.
 
 ## Live status (2026-12-01)
 

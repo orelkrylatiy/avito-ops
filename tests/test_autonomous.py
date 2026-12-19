@@ -6,7 +6,9 @@ from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
-from avito_worker.autonomous import make_chat_handler, requires_manual_review
+from avito_worker.autonomous import (
+    _record_sent_chat_welcome, make_chat_handler, requires_manual_review,
+)
 from avito_worker.autonomous_sender import validate_generated_body
 from avito_worker.guards import OperationBlocked
 from avito_worker.listing_config import Listing
@@ -15,6 +17,40 @@ from avito_worker.store import Store
 
 
 class GeneratedMessageGuardTests(unittest.TestCase):
+    def test_confirmed_empty_chat_welcome_is_stored_and_gets_a_followup_plan(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = Store(Path(temp_dir) / "worker.sqlite3")
+            try:
+                listing = Listing(
+                    id="listing", name="Synthetic", language="ru",
+                    humanizer_profile="default", enabled=True,
+                    timezone="Europe/Moscow", follow_up_enabled=True,
+                    follow_up_delay_minutes=1440, quiet_hours_enabled=False,
+                )
+                empty_chat = Chat(
+                    chat_id="new-chat", title="Synthetic", listing_id=listing.id,
+                    messages=(), platform_event="empty_chat_created",
+                )
+                store.ingest([empty_chat], bootstrap=True)
+                planned = _record_sent_chat_welcome(
+                    store, empty_chat, listing,
+                    {
+                        "status": "sent", "message_id": "visible-stable-id",
+                        "sent_at": "2026-11-29T12:00:00+00:00",
+                    },
+                    "Synthetic welcome",
+                )
+                self.assertEqual(planned, 1)
+                self.assertEqual(
+                    store.db.execute(
+                        "SELECT last_observed_message_id FROM chats WHERE chat_id='new-chat'"
+                    ).fetchone()[0],
+                    "visible-stable-id",
+                )
+                self.assertEqual(store.followup_plans()[0]["status"], "pending")
+            finally:
+                store.close()
+
     def test_humanizer_rejects_long_client_echo_but_allows_short_acknowledgement(self):
         from types import SimpleNamespace
         from avito_worker.humanizer import _validate_action_copy, _validate_no_long_echo
