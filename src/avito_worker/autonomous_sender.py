@@ -212,11 +212,44 @@ async def send_autonomous_message(
     if item["status"] != "pending":
         return {"status": str(item["status"]), "chat_id": chat.chat_id}
 
+    # The thread reader waits for message history, but Avito mounts the footer
+    # composer separately. Do not treat that short render gap as a permanent
+    # ambiguous send target; wait for the visible composer to settle first.
+    try:
+        await page.wait_for_function(
+            r"""() => {
+              const visible = el => {
+                const rect = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
+                return rect.width > 0 && rect.height > 0 &&
+                  style.display !== 'none' && style.visibility !== 'hidden';
+              };
+              const inputs = [...document.querySelectorAll(
+                'textarea,input:not([type="hidden"]):not([type="submit"]):not([type="button"]),[contenteditable="true"],[role="textbox"]'
+              )].filter(visible);
+              const matches = inputs.filter(el => /message|сообщ|написать|ответить/i.test([
+                el.getAttribute('data-marker') || '', el.getAttribute('aria-label') || '',
+                el.getAttribute('placeholder') || '', el.getAttribute('role') || '',
+              ].join(' ')));
+              return matches.length === 1;
+            }""",
+            timeout=8000,
+        )
+    except Exception:
+        LOGGER.warning("send_ui_composer_not_ready")
+        raise ReconRequired("The visible message composer did not resolve uniquely after thread load.") from None
     ui = await page.evaluate(_SEND_UI_SNAPSHOT_JS, expected_account_name)
     normalized = normalize_send_ui_snapshot(ui, chat.chat_id)
     if normalized["account_verified"] is not True:
         raise HumanRequired("The visible seller account is not verified for this send.")
     if len(normalized["composer_candidates"]) != 1 or len(normalized["send_button_candidates"]) > 1:
+        LOGGER.warning(
+            "send_ui_ambiguous composer_count=%d send_button_count=%d input_count=%d button_count=%d",
+            len(normalized["composer_candidates"]),
+            len(normalized["send_button_candidates"]),
+            len(normalized["input_candidates"]),
+            len(normalized["button_candidates"]),
+        )
         raise ReconRequired("The message composer or send button is ambiguous.")
     before_ids = [message.message_id for message in chat.messages]
     args = {
